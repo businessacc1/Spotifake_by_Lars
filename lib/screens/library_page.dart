@@ -119,7 +119,13 @@ class _LibraryPageState extends State<LibraryPage> {
         final colorScheme = Theme.of(context).colorScheme;
         return Scaffold(
           backgroundColor: Colors.transparent,
-          appBar: AppBar(title: Text(context.l10n!.library)),
+          appBar: AppBar(
+            title: Text(
+              context.l10n!.library,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
           body: Center(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -164,7 +170,13 @@ class _LibraryPageState extends State<LibraryPage> {
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      appBar: AppBar(title: Text(context.l10n!.library)),
+      appBar: AppBar(
+        title: Text(
+          context.l10n!.library,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
       body: Padding(
         padding: commonSingleChildScrollViewPadding,
         child: CustomScrollView(

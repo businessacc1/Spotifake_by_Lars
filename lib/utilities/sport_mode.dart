@@ -571,9 +571,8 @@ Future<String?> _showSportAppCustomDialog(BuildContext context) async {
                             ),
                           ),
                           filled: true,
-                          fillColor: isLight
-                              ? colorScheme.surfaceContainerHighest
-                              : glassWhite,
+                          // Deckende Eingabeflaeche im Pop-up.
+                          fillColor: colorScheme.surfaceContainerHigh,
                         ),
                       ),
                       const SizedBox(height: 16),

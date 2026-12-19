@@ -562,7 +562,9 @@ class _SongBarState extends State<SongBar> {
                   color: colorScheme.scrim.withValues(alpha: 0.42),
                   child: Center(
                     child: Material(
-                      color: colorScheme.primaryContainer,
+                      // Deckende Flaeche, Spinner in
+                      // kontraststarkem primary.
+                      color: colorScheme.surfaceContainerHigh,
                       elevation: 2,
                       shape: const CircleBorder(),
                       child: Padding(
@@ -572,8 +574,9 @@ class _SongBarState extends State<SongBar> {
                           height: 18,
                           child: CircularProgressIndicator(
                             strokeWidth: 2.5,
-                            color: colorScheme.onPrimaryContainer,
-                            backgroundColor: colorScheme.primaryContainer,
+                            color: colorScheme.primary,
+                            backgroundColor:
+                                colorScheme.surfaceContainerHighest,
                           ),
                         ),
                       ),
@@ -881,10 +884,13 @@ class _DownloadedBadge extends StatelessWidget {
       decoration: BoxDecoration(
         color: colorScheme.primary,
         shape: BoxShape.circle,
+        // Ring trennt das Badge vom Artwork darunter.
+        border: Border.all(color: colorScheme.surface, width: 1.5),
       ),
       child: Icon(
         FluentIcons.checkmark_24_filled,
         size: 12,
+        // Kontraststark zum Gruen (siehe Theme onPrimary).
         color: colorScheme.onPrimary,
       ),
     );

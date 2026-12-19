@@ -42,7 +42,11 @@ import 'package:musify/widgets/playlist_page/search_bar_section.dart';
 import 'package:musify/widgets/song_bar.dart';
 import 'package:musify/widgets/sort_chips.dart';
 
-enum OfflineSortType { default_, title, artist, dateAdded }
+/// Offline sort options: own order, name, artist. «Hinzugefügt»
+/// (`dateAdded`) was removed (like the playlist sort); a stored
+/// legacy value no longer matches any entry and safely falls back
+/// to [OfflineSortType.default_] in `_getCurrentOfflineSortType`.
+enum OfflineSortType { default_, title, artist }
 
 class UserSongsPage extends StatefulWidget {
   const UserSongsPage({super.key, required this.page});
@@ -401,7 +405,6 @@ class _UserSongsPageState extends State<UserSongsPage> {
       OfflineSortType.default_ => context.l10n!.default_,
       OfflineSortType.title => context.l10n!.name,
       OfflineSortType.artist => context.l10n!.artist,
-      OfflineSortType.dateAdded => context.l10n!.dateAdded,
     };
   }
 
@@ -410,7 +413,6 @@ class _UserSongsPageState extends State<UserSongsPage> {
       OfflineSortType.default_ => List<dynamic>.of(list),
       OfflineSortType.title => sortSongsByKey(list, 'title'),
       OfflineSortType.artist => sortSongsByKey(list, 'artist'),
-      OfflineSortType.dateAdded => sortSongsByDateAdded(list),
     };
   }
 }

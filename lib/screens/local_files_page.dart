@@ -102,7 +102,11 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     final l10n = context.l10n!;
     return Scaffold(
       appBar: AppBar(
-        title: Text(l10n.localFiles),
+        title: Text(
+          l10n.localFiles,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IconButton(
             icon: _adding

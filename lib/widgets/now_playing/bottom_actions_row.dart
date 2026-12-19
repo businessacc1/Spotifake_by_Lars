@@ -330,8 +330,10 @@ class _BottomActionsRowState extends State<BottomActionsRow> {
     final iconColor = isActive
         ? const Color(0xFF052E12)
         : onPressed == null
-        ? const Color(0x61FFFFFF)
-        : const Color(0x99FFFFFF);
+        ? const Color(0x8CFFFFFF)
+        // Inaktiv heller (85% statt 60% Weiss), damit z. B.
+        // das Download-Icon ueber hellem Cover lesbar bleibt.
+        : const Color(0xD9FFFFFF);
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
       curve: Curves.easeOut,

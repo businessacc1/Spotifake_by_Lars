@@ -99,6 +99,8 @@ class _PlaylistDownloadButtonState extends State<PlaylistDownloadButton> {
             return IconButton.filled(
               icon: Icon(
                 FluentIcons.checkmark_24_filled,
+                // onPrimary ist jetzt kontraststark zum Gruen
+                // (schwarz auf Hellgruen, weiss auf Dunkelgruen).
                 color: Theme.of(context).colorScheme.onPrimary,
               ),
               iconSize: 24,
@@ -136,9 +138,16 @@ class _PlaylistDownloadButtonState extends State<PlaylistDownloadButton> {
                 );
               }
 
+              final colorScheme = Theme.of(context).colorScheme;
               return IconButton.filledTonal(
                 icon: const Icon(FluentIcons.arrow_download_24_filled),
                 iconSize: 24,
+                // Deckende Flaeche + onSurface-Icon statt
+                // durchscheinendem secondaryContainer.
+                style: IconButton.styleFrom(
+                  backgroundColor: colorScheme.surfaceContainerHigh,
+                  foregroundColor: colorScheme.onSurface,
+                ),
                 onPressed: () => _download(context),
                 tooltip: context.l10n!.downloadPlaylist,
               );
@@ -172,8 +181,10 @@ class _PlaylistDownloadButtonState extends State<PlaylistDownloadButton> {
                 child: CircularProgressIndicator(
                   value: progress.isCancelled ? null : progress.progress,
                   strokeWidth: 3,
+                  // primary ist themeabhaengig kontraststark,
+                  // Track deckend statt Alpha-Container.
                   color: colorScheme.primary,
-                  backgroundColor: colorScheme.primaryContainer,
+                  backgroundColor: colorScheme.surfaceContainerHighest,
                 ),
               ),
               if (!progress.isCancelled)

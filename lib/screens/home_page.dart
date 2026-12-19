@@ -84,11 +84,15 @@ class _HomePageState extends State<HomePage> {
     // «p» von «Spotifree»: Breite des «S» in der Titel-Schrift
     // messen statt einen festen Wert zu raten, damit die
     // Ausrichtung auch bei anderer Schrift/Textskalierung stimmt.
-    const titleStyle = TextStyle(
+    final colorScheme = Theme.of(context).colorScheme;
+    // Themeabhaengig statt fix Weiss: im Light-Mode steht der
+    // Titel dunkel auf hellem Grund und bleibt lesbar.
+    final titleStyle = TextStyle(
       fontWeight: FontWeight.w800,
       fontSize: AppType.sizeScreenTitle,
+      height: 1.1,
       letterSpacing: -0.5,
-      color: Colors.white,
+      color: colorScheme.onSurface,
     );
     final sPainter = TextPainter(
       text: const TextSpan(text: 'S', style: titleStyle),
@@ -97,10 +101,22 @@ class _HomePageState extends State<HomePage> {
     )..layout();
     final builtByOffset = sPainter.width;
     sPainter.dispose();
+    // AppBar-Hoehe folgt der Textskalierung (Titel + «built by
+    // Lars»), sonst laeuft die Titelspalte bei grosser
+    // Systemschrift vertikal ueber. Logo (46) und Sport-Button
+    // (48) bleiben die Untergrenze.
+    final textScaler = MediaQuery.textScalerOf(context);
+    final titleColumnHeight =
+        textScaler.scale(AppType.sizeScreenTitle) * 1.1 +
+        textScaler.scale(AppType.sizeMicro);
+    final toolbarHeight = titleColumnHeight + 16 < 64
+        ? 64.0
+        : titleColumnHeight + 16;
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
+        toolbarHeight: toolbarHeight,
         title: Row(
           children: [
             ClipOval(
@@ -117,7 +133,7 @@ class _HomePageState extends State<HomePage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'Spotifree',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -133,7 +149,7 @@ class _HomePageState extends State<HomePage> {
                         fontSize: AppType.sizeMicro,
                         height: 1,
                         fontWeight: FontWeight.w500,
-                        color: Colors.white.withValues(alpha: 0.45),
+                        color: colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ),
@@ -329,7 +345,7 @@ class _CompactStatsStrip extends StatelessWidget {
         return Padding(
           padding: const EdgeInsets.only(top: 10),
           child: Material(
-            color: colorScheme.onSurface.withValues(alpha: 0.06),
+            color: colorScheme.surfaceContainerLow,
             borderRadius: BorderRadius.circular(14),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
@@ -342,16 +358,14 @@ class _CompactStatsStrip extends StatelessWidget {
                 ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: colorScheme.onSurface.withValues(alpha: 0.08),
-                  ),
+                  border: Border.all(color: colorScheme.outlineVariant),
                 ),
                 child: Row(
                   children: [
-                    const Icon(
+                    Icon(
                       FluentIcons.data_usage_24_filled,
                       size: 16,
-                      color: accentGreen,
+                      color: colorScheme.primary,
                     ),
                     const SizedBox(width: 8),
                     // Hörzeit bleibt sichtbar; bei wenig Platz
@@ -510,9 +524,10 @@ class _SportModeButtonState extends State<_SportModeButton>
               child: Transform.rotate(angle: angle, child: child),
             );
           },
-          child: const Icon(
+          child: Icon(
             Icons.sports_basketball,
-            color: accentGreen,
+            // primary ist im Light-Mode dunkler (Kontrast).
+            color: Theme.of(context).colorScheme.primary,
             size: 28,
           ),
         ),
@@ -567,13 +582,14 @@ class _ScalingPlaylistCarouselState extends State<_ScalingPlaylistCarousel> {
   );
 
   /// Cube fuellt die verfuegbare Hoehe (abzueglich Titel,
-  /// Abstand und 12 px Luft oben/unten fuer den Offset der
-  /// Nachbarkarten), ist aber hoechstens 46 % der
-  /// Viewport-Breite, damit die Nachbarn anschnittweise
-  /// sichtbar bleiben.
+  /// Abstand und 24 px Luft: 2 oben, bis 10 Offset der
+  /// Nachbarkarten nach unten, Rest als Reserve, damit Titel
+  /// und Schatten unten nicht abgeschnitten werden), ist aber
+  /// hoechstens 46 % der Viewport-Breite, damit die Nachbarn
+  /// anschnittweise sichtbar bleiben.
   double _cubeSize(double viewportWidth, TextScaler textScaler) {
     final byHeight =
-        widget.height - _titleGap - _titleHeight(textScaler) - 12;
+        widget.height - _titleGap - _titleHeight(textScaler) - 24;
     return math.max(
       0.0,
       math.min(byHeight, math.min(viewportWidth * 0.46, _maxCubeSize)),
@@ -634,6 +650,10 @@ class _ScalingPlaylistCarouselState extends State<_ScalingPlaylistCarousel> {
         return PageView.builder(
           controller: controller,
           itemCount: widget.itemCount,
+          // Schatten/Titel der Karten duerfen ueber die
+          // Viewport-Kanten hinaus malen statt hart
+          // abgeschnitten zu werden.
+          clipBehavior: Clip.none,
           // Eine Karte Vorlauf, damit deren Artwork beim
           // schnellen Swipen schon dekodiert ist.
           cacheExtent: pitch,
@@ -679,11 +699,12 @@ class _ScalingPlaylistCarouselState extends State<_ScalingPlaylistCarousel> {
         textAlign: TextAlign.center,
         // Titel wird nicht mit skaliert, bleibt lesbar;
         // nur die Opacity der Karte nimmt aussen ab.
-        style: const TextStyle(
+        // Themeabhaengig statt fix Weiss (Light-Mode).
+        style: TextStyle(
           fontSize: AppType.sizeListTitle,
           height: 1.2,
           fontWeight: FontWeight.w700,
-          color: Colors.white,
+          color: Theme.of(context).colorScheme.onSurface,
         ),
       ),
     );

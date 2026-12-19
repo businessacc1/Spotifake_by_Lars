@@ -69,6 +69,10 @@ class ArtistShelf extends StatelessWidget {
           height: cubeSize + _labelsHeight(context),
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
+            // Randabstand, damit erste/letzte Karte nicht
+            // buendig an der Kante abgeschnitten wirkt.
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            clipBehavior: Clip.none,
             itemCount: items.length,
             separatorBuilder: (_, __) => const SizedBox(width: 12),
             itemBuilder: (context, index) =>

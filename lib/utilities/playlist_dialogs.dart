@@ -211,7 +211,7 @@ void showCreatePlaylistDialog(
                           borderSide: BorderSide(color: accentGreen, width: 2),
                         ),
                         filled: true,
-                        fillColor: glassWhite,
+                        fillColor: colorScheme.surfaceContainerHigh,
                       ),
                       onChanged: (value) {
                         id = value;
@@ -238,7 +238,7 @@ void showCreatePlaylistDialog(
                           borderSide: BorderSide(color: accentGreen, width: 2),
                         ),
                         filled: true,
-                        fillColor: glassWhite,
+                        fillColor: colorScheme.surfaceContainerHigh,
                       ),
                       autofocus: true,
                       onChanged: (value) {
@@ -267,7 +267,7 @@ void showCreatePlaylistDialog(
                             borderSide: BorderSide(color: accentGreen, width: 2),
                           ),
                           filled: true,
-                          fillColor: glassWhite,
+                          fillColor: colorScheme.surfaceContainerHigh,
                         ),
                         onChanged: (value) {
                           imageUrl = value;

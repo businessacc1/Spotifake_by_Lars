@@ -269,7 +269,13 @@ class _LocalSyncPageState extends State<LocalSyncPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(context.l10n!.syncTitle)),
+      appBar: AppBar(
+        title: Text(
+          context.l10n!.syncTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
       body: SingleChildScrollView(
         padding: commonSingleChildScrollViewPadding,
         child: Center(

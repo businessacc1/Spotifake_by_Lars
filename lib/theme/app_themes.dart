@@ -82,24 +82,33 @@ ColorScheme liquidGlassColorScheme(ColorScheme scheme, Brightness brightness) {
 
   return ColorScheme(
     brightness: brightness,
-    primary: isDark ? accentGreen : Color(0xFF00B300),
-    onPrimary: Colors.white,
-    primaryContainer: isDark ? accentGreen.withValues(alpha: 0.3) : Color(0xFF00B300).withValues(alpha: 0.1),
-    onPrimaryContainer: isDark ? Colors.white : Colors.black,
-        secondary: isDark ? accentGreen : Color(0xFF006064),
-    onSecondary: isDark ? Colors.white : Colors.black,
-    secondaryContainer: isDark ? warmAmber.withValues(alpha: 0.3) : Color(0xFFE0F7FA),
+    // Light: dunkleres Gruen, damit Text/Icons auf Weiss lesbar
+    // sind (accentGreen allein hat dort zu wenig Kontrast).
+    // Auf dem hellen Gruen (dark) steht Schwarz, auf dem
+    // dunkleren Gruen (light) Weiss. Container sind deckende
+    // Volltonfarben, nie Alpha (Pop-up-Innenflaechen).
+    primary: isDark ? accentGreen : Color(0xFF007A1F),
+    onPrimary: isDark ? Colors.black : Colors.white,
+    primaryContainer: isDark ? Color(0xFF173D1E) : Color(0xFFD7F5DE),
+    onPrimaryContainer: isDark ? Colors.white : Color(0xFF063D14),
+    secondary: isDark ? accentGreen : Color(0xFF006064),
+    onSecondary: isDark ? Colors.black : Colors.white,
+    secondaryContainer: isDark ? warmAmber : Color(0xFFE0F7FA),
     onSecondaryContainer: isDark ? Colors.white : Colors.black,
-    tertiary: accentGreen,
-    onTertiary: Colors.white,
-        tertiaryContainer: accentGreen.withValues(alpha: 0.1),
-    onTertiaryContainer: Colors.white,
+    tertiary: isDark ? accentGreen : Color(0xFF007A1F),
+    onTertiary: isDark ? Colors.black : Colors.white,
+    tertiaryContainer: isDark ? Color(0xFF173D1E) : Color(0xFFD7F5DE),
+    onTertiaryContainer: isDark ? Colors.white : Color(0xFF063D14),
     error: Colors.red,
     onError: Colors.white,
-    errorContainer: Colors.red.withValues(alpha: 0.1),
-    onErrorContainer: Colors.white,
+    errorContainer: isDark ? Color(0xFF4A1717) : Color(0xFFFFE0E0),
+    onErrorContainer: isDark ? Colors.white : Color(0xFF5F0D0D),
     surface: surfaceColor,
     onSurface: isDark ? Colors.white : Colors.black,
+    // Explizit setzen: die Defaults passen nicht zu beiden
+    // Themes und machten Sekundaertext im Light-Mode unlesbar.
+    onSurfaceVariant: isDark ? Color(0xFFC9D1C0) : Color(0xFF44483F),
+    outlineVariant: isDark ? Color(0xFF3A4536) : Color(0xFFD8DCD2),
     surfaceDim: surfaceDimColor,
     surfaceContainerLowest: surfaceContainerLowestColor,
     surfaceContainerLow: surfaceContainerLowColor,
@@ -348,7 +357,9 @@ ThemeData getAppTheme(ColorScheme colorScheme) {
               width: 1.5,
 ),
           ),
-          hintStyle: AppType.input.copyWith(color: placeholderTextColor),
+          hintStyle: AppType.input.copyWith(
+            color: effectiveColorScheme.onSurfaceVariant,
+          ),
           labelStyle: AppType.body.copyWith(
             color: effectiveColorScheme.onSurfaceVariant,
           ),

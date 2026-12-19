@@ -90,7 +90,13 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
-      appBar: AppBar(title: Text(context.l10n!.timeMachine)),
+      appBar: AppBar(
+        title: Text(
+          context.l10n!.timeMachine,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
       body: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -122,7 +128,13 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
     );
 
     return Scaffold(
-      appBar: AppBar(title: Text(context.l10n!.timeMachine)),
+      appBar: AppBar(
+        title: Text(
+          context.l10n!.timeMachine,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
       body: ListView.builder(
         padding: const EdgeInsets.fromLTRB(10, 0, 10, 24),
         scrollCacheExtent: const ScrollCacheExtent.pixels(500),

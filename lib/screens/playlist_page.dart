@@ -792,7 +792,9 @@ class _PlaylistPageState extends State<PlaylistPage> {
     // Stattdessen begrenzte Labelbreite, Gruppe bleibt am Rand.
     final labelWidget = ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth: MediaQuery.sizeOf(context).width * 0.45,
+        // Schmaler (28% statt 45% Breite): Label bleibt eine
+        // kompakte Gruppe am Rand, Rest ellipsiert.
+        maxWidth: MediaQuery.sizeOf(context).width * 0.28,
       ),
       child: Text(
         label,
@@ -801,7 +803,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
           color: foreground,
-          fontSize: 13.5,
+          fontSize: 13,
           fontWeight: FontWeight.w600,
         ),
       ),
@@ -809,12 +811,12 @@ class _PlaylistPageState extends State<PlaylistPage> {
     return Container(
       decoration: BoxDecoration(color: color, borderRadius: borderRadius),
       alignment: alignment,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: iconLast
-            ? [labelWidget, const SizedBox(width: 8), iconWidget]
-            : [iconWidget, const SizedBox(width: 8), labelWidget],
+            ? [labelWidget, const SizedBox(width: 6), iconWidget]
+            : [iconWidget, const SizedBox(width: 6), labelWidget],
       ),
     );
   }

@@ -452,11 +452,19 @@ class QueueTile extends StatelessWidget {
         colorScheme: colorScheme,
       ),
       child: Material(
+        // Deckende Markierung im Queue-Sheet: alphaBlend ergibt
+        // eine opake Farbe statt durchscheinendem Alpha.
         color: isCurrentSong
-            ? colorScheme.primaryContainer.withValues(alpha: 0.45)
+            ? Color.alphaBlend(
+                colorScheme.primaryContainer.withValues(alpha: 0.45),
+                colorScheme.surfaceContainerLow,
+              )
             : isNextSong
-            ? colorScheme.primaryContainer.withValues(alpha: 0.18)
-            : Colors.transparent,
+            ? Color.alphaBlend(
+                colorScheme.primaryContainer.withValues(alpha: 0.18),
+                colorScheme.surfaceContainerLow,
+              )
+            : colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(14),
         child: InkWell(
           onTap: onTap,
@@ -658,7 +666,8 @@ class _DismissBackground extends StatelessWidget {
       size: 22,
     );
     final label = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 140),
+      // Schmaleres Swipe-Label, ellipsiert statt breit.
+      constraints: const BoxConstraints(maxWidth: 96),
       child: Text(
         context.l10n!.delete,
         maxLines: 1,
@@ -671,7 +680,7 @@ class _DismissBackground extends StatelessWidget {
     );
     return Container(
       alignment: alignment,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
         color: colorScheme.errorContainer,
         borderRadius: BorderRadius.circular(14),
@@ -680,8 +689,8 @@ class _DismissBackground extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: isRight
-            ? [label, const SizedBox(width: 8), icon]
-            : [icon, const SizedBox(width: 8), label],
+            ? [label, const SizedBox(width: 6), icon]
+            : [icon, const SizedBox(width: 6), label],
       ),
     );
   }

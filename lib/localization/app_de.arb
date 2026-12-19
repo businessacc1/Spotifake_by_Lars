@@ -576,7 +576,7 @@
   "statisticsClearConfirm": "Alle lokalen Hörstatistiken löschen? Das kann nicht rückgängig gemacht werden.",
   "statisticsDescription": "Übersicht über deine Hörzeit und Top-Songs.",
   "statisticsYearTotal": "Gehört in {year}",
-  "statisticsThisMonth": "Diesen Monat gehört",
+  "statisticsThisMonth": "Diesen Monat",
   "sportMode": "Sport-Modus",
   "sportPlaylist": "Sport-Playlist",
   "sportChoosePlaylist": "Sport-Playlist wählen",

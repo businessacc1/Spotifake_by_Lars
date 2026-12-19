@@ -77,7 +77,9 @@ class _PlaylistFolderPageState extends State<PlaylistFolderPage> {
                 expandedHeight: 320,
                 flexibleSpace: FlexibleSpaceBar(
                   centerTitle: true,
-                  expandedTitleScale: 1.35,
+                  // 1.15 statt 1.35: langer Titel skaliert sonst
+                  // ueber die Titel-Padding-Kanten hinaus (Overflow).
+                  expandedTitleScale: 1.15,
                   titlePadding: const EdgeInsetsDirectional.only(
                     start: 64,
                     end: 64,

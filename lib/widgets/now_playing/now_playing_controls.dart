@@ -116,13 +116,9 @@ class NowPlayingControls extends StatelessWidget {
         final arcTopGap = isVeryCompact
             ? 10.0
             : isCompact
-            ? 16.0
-            : 20.0 + extraDown;
-        final playTopGap = isVeryCompact
-            ? 4.0
-            : isCompact
-            ? 5.0
-            : 6.0;
+            ? 14.0
+            : 16.0 + extraDown;
+        const playTopGap = 4.0;
 
         // Bogenbreite an die Slot-Hoehe koppeln: Auf breiten, aber
         // niedrigen Bildschirmen (z. B. 412x640) wuerde der volle
@@ -133,11 +129,15 @@ class NowPlayingControls extends StatelessWidget {
             .clamp(0.0, isDesktop ? 400.0 : constraints.maxWidth)
             .toDouble();
 
-        // FittedBox als letzte Sicherung: bei sehr grosser Schrift
-        // skaliert der ganze Block herunter statt zu ueberlaufen.
+        // Cluster unten verankert (bottomCenter) mit 12dp
+        // Reserve am Spaltenende zur Pille darunter: Play-Button
+        // kann die Pille nie beruehren, auch nicht wenn die
+        // FittedBox bei sehr grosser Schrift / kleinem Slot den
+        // ganzen Block herunterskaliert statt zu ueberlaufen
+        // (Reserve skaliert dann nur minimal mit).
         return FittedBox(
           fit: BoxFit.scaleDown,
-          alignment: Alignment.topCenter,
+          alignment: Alignment.bottomCenter,
           child: SizedBox(
             width: constraints.maxWidth,
             child: Column(
@@ -203,6 +203,8 @@ class NowPlayingControls extends StatelessWidget {
                   iconSize: adjustedIconSize * iconScale,
                   miniIconSize: adjustedMiniIconSize * iconScale,
                 ),
+                // Feste Reserve zur Pille darunter (keine Kollision).
+                const SizedBox(height: 12),
               ],
             ),
           ),

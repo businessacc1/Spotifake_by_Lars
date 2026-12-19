@@ -64,8 +64,12 @@ class BottomSheetBar extends StatelessWidget {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
+                      // Opaque (alphaBlend statt Alpha-Farbe).
                       color: isSelected
-                          ? ultraDark.withValues(alpha: 0.12)
+                          ? Color.alphaBlend(
+                              ultraDark.withValues(alpha: 0.12),
+                              accentGreen,
+                            )
                           : colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(10),
                     ),

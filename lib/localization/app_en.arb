@@ -517,7 +517,7 @@
   "statisticsClearConfirm": "Clear all local listening statistics? This cannot be undone.",
   "statisticsDescription": "Overview of your listening time and top songs.",
   "statisticsYearTotal": "Listened in {year}",
-  "statisticsThisMonth": "Listened this month",
+  "statisticsThisMonth": "This month",
   "themeModeLight": "Light",
   "themeModeSystem": "System",
   "timeMachine": "Time Machine",

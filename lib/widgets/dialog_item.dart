@@ -58,11 +58,14 @@ class DialogItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Padding(
       padding: padding,
       child: LiquidGlassContainer(
         radius: 14,
-        opacity: 0.06,
+        // Deckende Innenflaeche im Pop-up, kein Glas/Alpha.
+        color: colorScheme.surfaceContainerHigh,
+        opacity: 1.0,
         // clipBehavior removed
         child: InkWell(
           onTap: onTap,
@@ -76,7 +79,8 @@ class DialogItem extends StatelessWidget {
                 leading ??
                     LiquidGlassContainer(
                       radius: 12,
-                      opacity: 0.08,
+                      color: colorScheme.surfaceContainerHighest,
+                      opacity: 1.0,
                       padding: const EdgeInsets.all(8),
                       child: Icon(icon, color: iconColor, size: iconSize),
                     ),

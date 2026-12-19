@@ -36,16 +36,21 @@ class SectionHeader extends StatelessWidget {
   final IconData? icon;
   final Widget? actionButton;
 
-  static const _accent = Color(0xFF02CD41);
+  static const _accentDark = Color(0xFF02CD41);
+  // Auf hellem Grund hat das helle Gruen zu wenig Kontrast.
+  static const _accentLight = Color(0xFF007A1F);
 
   @override
   Widget build(BuildContext context) {
+    final accent = Theme.of(context).brightness == Brightness.light
+        ? _accentLight
+        : _accentDark;
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 28, 4, 12),
       child: Row(
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 24, color: _accent),
+            Icon(icon, size: 24, color: accent),
             const SizedBox(width: 10),
           ],
           Expanded(
@@ -59,8 +64,8 @@ class SectionHeader extends StatelessWidget {
                 title,
                 maxLines: 1,
                 softWrap: false,
-                style: const TextStyle(
-                  color: _accent,
+                style: TextStyle(
+                  color: accent,
                   fontSize: AppType.sizeTitleMedium,
                   fontWeight: FontWeight.w800,
                   letterSpacing: -0.2,

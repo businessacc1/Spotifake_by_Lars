@@ -96,7 +96,9 @@ class _EditPlaylistDialogState extends State<EditPlaylistDialog> {
           children: <Widget>[
             LiquidGlassContainer(
               radius: 12,
-              opacity: 0.06,
+              // Deckende Eingabeflaeche im Pop-up, kein Glas/Alpha.
+              color: colorScheme.surfaceContainerHigh,
+              opacity: 1.0,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               child: TextField(
                 controller: _titleController,
@@ -115,7 +117,9 @@ class _EditPlaylistDialogState extends State<EditPlaylistDialog> {
               const SizedBox(height: 12),
               LiquidGlassContainer(
                 radius: 12,
-                opacity: 0.06,
+                // Deckende Eingabeflaeche im Pop-up, kein Glas/Alpha.
+                color: colorScheme.surfaceContainerHigh,
+                opacity: 1.0,
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                 child: TextField(
                   controller: _imageUrlController,

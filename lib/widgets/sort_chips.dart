@@ -91,9 +91,12 @@ class SortChips<T extends Enum> extends StatelessWidget {
                 borderRadius: BorderRadius.circular(20),
               ),
               labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
-              visualDensity: VisualDensity.compact,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              // Tap-Ziel mind. 48dp hoch: mehr Vertikal-Padding,
+              // keine compact-Density, padded Tap-Target statt
+              // shrinkWrap (vorher nur ca. 31dp hoch).
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 14),
+              visualDensity: VisualDensity.standard,
+              materialTapTargetSize: MaterialTapTargetSize.padded,
               onSelected: (_) {
                 if (currentSortType == type) return;
                 onSelected(type);
