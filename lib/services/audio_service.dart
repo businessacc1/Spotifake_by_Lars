@@ -141,6 +141,13 @@ class MusifyAudioHandler extends BaseAudioHandler {
   DateTime? _lastStreamRecoveryAt;
   int _giveUpRetryCycles = 0;
   bool _pendingRecoverySeek = false;
+  // Global error budget: per-song caps reset when the queue moves on
+  // or a load merely succeeds, so a dead network could otherwise
+  // cycle recovery -> skip -> load-ok -> error forever. Only
+  // sustained healthy playback or an explicit user action resets it.
+  Timer? _healthyPlaybackTimer;
+  DateTime? _errorActionWindowStart;
+  int _errorActionCount = 0;
   bool _interruptedWhilePlaying = false;
 
   // Crossfade state: a second, throwaway player overlaps the upcoming
@@ -200,6 +207,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
   static const int _maxSameSongRetries = 2;
   static const int _maxStreamRecoveryAttempts = 5;
   static const int _maxGiveUpRetryCycles = 6;
+  static const int _maxErrorActionsPerWindow = 15;
+  static const Duration _errorActionWindow = Duration(minutes: 15);
+  static const Duration _healthyPlaybackDuration = Duration(seconds: 30);
   static const Duration _bufferingWatchdogTimeout = Duration(seconds: 25);
   static const Duration _streamUrlFetchTimeout = Duration(seconds: 25);
   static const Duration _preloadedFreshness = Duration(minutes: 30);
@@ -1386,6 +1396,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           });
         }
       } else if (state == ProcessingState.ready) {
+        if (audioPlayer.playing) _startHealthyPlaybackTimer();
 
         // Clear the expired flag so future song completions are not
         // blocked after a sleep timer fired in a previous session.
@@ -1416,9 +1427,66 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   bool get _errorHandlingScheduled => _errorRetryTimer?.isActive ?? false;
 
+  void _resetErrorBudget() {
+    _errorActionWindowStart = null;
+    _errorActionCount = 0;
+  }
+
+  void _resetPlaybackErrorCaps() {
+    _consecutiveErrors = 0;
+    _giveUpRetryCycles = 0;
+    _sameSongRetryCount = 0;
+    _sameSongRetryIndex = -1;
+    _streamRecoveryAttempts = 0;
+    _streamRecoveryIndex = -1;
+    _resetErrorBudget();
+  }
+
+  /// Caps reset only after a song actually played healthily for a
+  /// while, not when its source merely loaded: a stream that loads
+  /// and dies seconds later must not refill the recovery budget.
+  void _startHealthyPlaybackTimer() {
+    _healthyPlaybackTimer?.cancel();
+    final index = _currentQueueIndex;
+    final transition = _songTransitionCounter;
+    _healthyPlaybackTimer = Timer(_healthyPlaybackDuration, () {
+      _healthyPlaybackTimer = null;
+      if (audioPlayer.playing &&
+          audioPlayer.processingState == ProcessingState.ready &&
+          index == _currentQueueIndex &&
+          transition == _songTransitionCounter) {
+        _resetPlaybackErrorCaps();
+      }
+    });
+  }
+
+  void _cancelHealthyPlaybackTimer() {
+    _healthyPlaybackTimer?.cancel();
+    _healthyPlaybackTimer = null;
+  }
+
   /// Plant eine Fehler-Aktion mit Guards gegen Nutzer-Eingriffe
   /// (Skip/Pause/Stop/Queue-Replace) waehrend der Wartezeit.
-  void _scheduleErrorAction(Duration delay, void Function() action) {
+  /// Returns false when the global error budget is exhausted; then
+  /// playback pauses in place instead of looping forever.
+  bool _scheduleErrorAction(Duration delay, void Function() action) {
+    final now = DateTime.now();
+    if (_errorActionWindowStart == null ||
+        now.difference(_errorActionWindowStart!) > _errorActionWindow) {
+      _errorActionWindowStart = now;
+      _errorActionCount = 0;
+    }
+    _errorActionCount++;
+    if (_errorActionCount > _maxErrorActionsPerWindow) {
+      logger.log(
+        'Error budget exhausted ($_maxErrorActionsPerWindow actions '
+        'in ${_errorActionWindow.inMinutes}min), pausing in place',
+      );
+      _cancelErrorRetryTimer();
+      _queuePlayWhenReady = false;
+      _updatePlaybackState(force: true);
+      return false;
+    }
     _cancelErrorRetryTimer();
     final generation = _queueGeneration;
     final transition = _songTransitionCounter;
@@ -1431,11 +1499,14 @@ class MusifyAudioHandler extends BaseAudioHandler {
       // canceln den Timer explizit.
       if (_restoreFailedPreserve ||
           generation != _queueGeneration ||
-          transition != _songTransitionCounter) {
+          transition != _songTransitionCounter ||
+          _interruptedWhilePlaying ||
+          sleepTimerExpired) {
         return;
       }
       action();
     });
+    return true;
   }
 
   bool _isOnlineQueueSong(int index) {
@@ -1450,6 +1521,12 @@ class MusifyAudioHandler extends BaseAudioHandler {
   void _onStreamError(Object error, {bool immediate = false}) {
     _lastError = error.toString();
     if (_errorHandlingScheduled || _restoreFailedPreserve) return;
+    // Sleep-timer stop / crossfade handover / completion own the
+    // transition; recovering the old song would fight them.
+    if (sleepTimerExpired || _crossfadeHandingOver) return;
+    if (audioPlayer.processingState == ProcessingState.completed) return;
+    _cancelHealthyPlaybackTimer();
+    unawaited(_cancelCrossfade());
     final index = _currentQueueIndex;
     if (!_isOnlineQueueSong(index)) return;
     // Nutzer hat pausiert/gestoppt: keine Auto-Recovery.
@@ -1495,6 +1572,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
       'for queue index $index in ${delay.inSeconds}s',
       error: error,
     );
+    final generation = _queueGeneration;
+    final transition = _songTransitionCounter;
+    final recoveryYtid = _queueList[index]['ytid']?.toString();
     _scheduleErrorAction(delay, () {
       // ExoPlayer hat sich selbst erholt (kurzer WLAN-Aussetzer):
       // nicht neu laden und keine Position verlieren.
@@ -1505,10 +1585,24 @@ class MusifyAudioHandler extends BaseAudioHandler {
       }
       if (!_queuePlayWhenReady) return;
       unawaited(() async {
-        final ytid = _queueList[index]['ytid']?.toString();
+        final ytid = recoveryYtid;
         if (ytid != null && ytid.isNotEmpty) {
           await invalidateSongStreamCache(ytid);
           rotateStreamClients();
+        }
+        // Pause/Stop/Skip/Queue-Replace during the await above must
+        // win: recheck generation, transition, index and intent
+        // before restarting playback.
+        if (generation != _queueGeneration ||
+            transition != _songTransitionCounter ||
+            index != _currentQueueIndex ||
+            index < 0 ||
+            index >= _queueList.length ||
+            _queueList[index]['ytid']?.toString() != ytid ||
+            !_queuePlayWhenReady ||
+            _interruptedWhilePlaying ||
+            sleepTimerExpired) {
+          return;
         }
         if (capturedPosition > const Duration(seconds: 3)) {
           _pendingResumePosition = capturedPosition;
@@ -1561,6 +1655,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
     // Doppelmeldung (play()-Future + Event-Stream + Idle-Listener)
     // darf nicht doppelt skippen/zaehlen.
     if (_errorHandlingScheduled) return;
+    if (sleepTimerExpired || _crossfadeHandingOver) return;
+    _cancelHealthyPlaybackTimer();
     // Fehlgeschlagener Restore: nicht zum naechsten Song springen
     // (Auto-Play trotz Pause, C1) und die gespeicherte Position in
     // Hive nicht ueberschreiben (C5). Pending leeren (C6), Queue
@@ -2003,7 +2099,15 @@ class MusifyAudioHandler extends BaseAudioHandler {
       _updateQueueMediaItems();
 
       if (replace && _queueList.isEmpty) {
-        // Leere Ersatz-Queue loescht den Resume-State (C2).
+        // Leere Ersatz-Queue loescht den Resume-State (C2) und stoppt
+        // die verwaiste Quelle, statt sie weiterlaufen zu lassen.
+        _songTransitionCounter++;
+        _currentLoadingIndex = -1;
+        _currentLoadingTransitionId = -1;
+        _queuePlayWhenReady = false;
+        try {
+          await audioPlayer.stop();
+        } catch (_) {}
         await _clearResumeState();
       } else if (targetQueueIndex != null) {
         await _playFromQueue(targetQueueIndex);
@@ -2156,7 +2260,12 @@ class MusifyAudioHandler extends BaseAudioHandler {
       _resetPreloadingState();
       _hydrateQueueEntryIds();
       _updateQueueMediaItems();
-      if (_queueList.isEmpty) unawaited(_clearResumeState());
+      if (_queueList.isEmpty) {
+        _songTransitionCounter++;
+        _queuePlayWhenReady = false;
+        unawaited(audioPlayer.stop().catchError((Object _) {}));
+        unawaited(_clearResumeState());
+      }
       _updatePlaybackState();
     } catch (e, stackTrace) {
       logger.log('Error clearing queue', error: e, stackTrace: stackTrace);
@@ -2257,6 +2366,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
     if (!isErrorRetry) {
       // Nutzer-/Completion-getriebener Wechsel macht geplante
       // Fehler-Aktionen und Zaehler des alten Songs obsolet.
+      _cancelHealthyPlaybackTimer();
+      _resetErrorBudget();
+      _consecutiveErrors = 0;
       _cancelErrorRetryTimer();
       _bufferingWatchdogTimer?.cancel();
       _bufferingWatchdogTimer = null;
@@ -2328,10 +2440,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
       // Only process result if this is still the current transition
       if (currentTransitionId == _currentLoadingTransitionId) {
         if (success) {
-          _consecutiveErrors = 0;
+          // Only the same-song load retry is done. Consecutive/give-up
+          // caps reset after sustained healthy playback (or a user /
+          // completion driven switch), not on mere load success.
           _sameSongRetryCount = 0;
           _sameSongRetryIndex = -1;
-          _giveUpRetryCycles = 0;
           _lastError = null;
           _restoreFailedPreserve = false;
           _scheduleResumeSave();
@@ -2933,9 +3046,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     // Manuelles Play bricht geplante Fehler-Wartezeiten ab und
     // versucht sofort, statt bis zum Backoff-Ablauf zu haengen.
     _cancelErrorRetryTimer();
-    _giveUpRetryCycles = 0;
-    _sameSongRetryCount = 0;
-    _sameSongRetryIndex = -1;
+    _resetPlaybackErrorCaps();
     try {
       // A song is already loading: only record the intent. Playing
       // the old source now would blast it briefly before the load
@@ -2993,6 +3104,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         }),
       );
       if (audioPlayer.processingState == ProcessingState.ready) {
+        _startHealthyPlaybackTimer();
         listeningStatsService.resumeListeningSession(currentSong: currentSong);
       }
       _scheduleResumeSave();
@@ -3010,6 +3122,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _interruptedWhilePlaying = false;
     // During a crossfade handover the next song simply loads paused.
     if (!_crossfadeHandingOver) unawaited(_cancelCrossfade());
+    _cancelHealthyPlaybackTimer();
     _cancelErrorRetryTimer();
     _bufferingWatchdogTimer?.cancel();
     _bufferingWatchdogTimer = null;
@@ -3086,6 +3199,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _debounceTimer?.cancel();
     _preloadTimer?.cancel();
     unawaited(_cancelCrossfade());
+    _cancelHealthyPlaybackTimer();
     _pendingHandoverPosition = null;
     _pendingHandoverYtid = null;
     _cancelErrorRetryTimer();
@@ -3237,6 +3351,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
     int? transitionId,
     bool playWhenReady = true,
   }) async {
+    // Already superseded before doing any work: touching the player
+    // (pause below) would interrupt the newer song.
+    if (_isStaleTransition(transitionId)) return false;
     try {
       final songData = cloneMap(song);
 
@@ -3256,11 +3373,13 @@ class MusifyAudioHandler extends BaseAudioHandler {
         onLocalFileUnavailable?.call();
         return false;
       }
+      if (_isStaleTransition(transitionId)) return false;
       if (audioPlayer.playing) {
         listeningStatsService.recordListeningSessionProgress(
           wasPlaying: audioPlayer.playing,
         );
         await audioPlayer.pause();
+        if (_isStaleTransition(transitionId)) return false;
       }
 
       final playback = localPlayback ?? await _resolvePlaybackSource(songData);
@@ -3474,11 +3593,12 @@ class MusifyAudioHandler extends BaseAudioHandler {
           .setAudioSource(audioSource)
           .timeout(_songTransitionTimeout);
 
-      // Check once more after the async setAudioSource: a fast offline song
-      // could have loaded and started playing while we were buffering/setting up.
-      // If so, stop the source we just loaded and yield to the newer song.
+      // Check once more after the async setAudioSource: a newer song
+      // may already own the player. Yield WITHOUT stopping: stop()
+      // here would kill the newer song that just started. If there
+      // is no successor, our source stays loaded but paused, which
+      // play()/stop() handle explicitly.
       if (_isStaleTransition(transitionId)) {
-        unawaited(audioPlayer.stop());
         return false;
       }
 
@@ -3567,7 +3687,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
       final startPlayback = transitionId == null
           ? playWhenReady
           : _queuePlayWhenReady;
-      if (startPlayback)
+      if (startPlayback) {
+        _startHealthyPlaybackTimer();
         unawaited(
           audioPlayer.play().catchError((Object e, StackTrace stackTrace) {
             logger.log(
@@ -3578,6 +3699,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
             _onStreamError(e);
           }),
         );
+      }
       unawaited(updateRecentlyPlayed(song['ytid'], songFallback: song));
 
       _updatePlaybackState();
@@ -3654,15 +3776,18 @@ class MusifyAudioHandler extends BaseAudioHandler {
       await invalidateSongStreamCache(songId);
       rotateStreamClients();
     }
+    if (_isStaleTransition(transitionId)) return false;
 
     final freshUrl = await _fetchStreamUrlWithTimeout(
       songId,
       song['isLive'] ?? false,
     );
     if (freshUrl == null || freshUrl.isEmpty) return false;
+    if (_isStaleTransition(transitionId)) return false;
 
     final freshSource = await buildAudioSource(song, freshUrl, false);
     if (freshSource == null) return false;
+    if (_isStaleTransition(transitionId)) return false;
 
     return _setAudioSourceAndPlay(
       song,
