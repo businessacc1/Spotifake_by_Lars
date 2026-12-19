@@ -30,6 +30,7 @@ import 'package:musify/extensions/l10n.dart';
 import 'package:musify/services/common_services.dart';
 import 'package:musify/services/listening_stats_service.dart';
 import 'package:musify/services/router_service.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/theme/app_typography.dart';
@@ -317,9 +318,14 @@ class _CompactStatsStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<int>(
-      valueListenable: listeningStatsService.revision,
-      builder: (context, _, __) {
+    // Live on stats changes and on rename/restore of the top song:
+    // stats store the original name, the strip shows the chosen one.
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        listeningStatsService.revision,
+        songNameOverrides,
+      ]),
+      builder: (context, _) {
         final monthKey = listeningStatsMonthKey(DateTime.now());
         final minutes = monthDisplayMinutes(
           listeningStatsService.monthStats(monthKey),
@@ -330,7 +336,10 @@ class _CompactStatsStrip extends StatelessWidget {
         );
         final topTitle = topSongs.isEmpty
             ? ''
-            : (topSongs.first['title']?.toString() ?? '').trim();
+            : displaySongTitle(
+                topSongs.first['ytid'],
+                topSongs.first['title']?.toString() ?? '',
+              ).trim();
         if (minutes <= 0 && topTitle.isEmpty) {
           return const SizedBox.shrink();
         }

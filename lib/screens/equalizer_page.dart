@@ -79,6 +79,8 @@ class _EqualizerSectionState extends State<EqualizerSection> {
   bool _enabled = equalizerEnabled.value;
   List<double> _gains = _paddedGains();
   String? _activePreset;
+  Timer? _persistTimer;
+  bool _persistPending = false;
 
   static const List<String> _presetIds = [
     'balanced',
@@ -102,22 +104,92 @@ class _EqualizerSectionState extends State<EqualizerSection> {
   @override
   void initState() {
     super.initState();
+    _activePreset = _matchingPreset(_gains);
     // The real band layout is known once a song has played; adapt
     // the rows if it differs from the cached/fallback layout.
     equalizerBandMetadata.addListener(_onMetadataChanged);
+    // A backup restore (or sync) rewrites the persisted EQ values
+    // while this section may already be built: follow the notifiers
+    // instead of showing the pre-restore switch/slider state.
+    equalizerEnabled.addListener(_onEnabledChanged);
+    equalizerBandGains.addListener(_onGainsChanged);
     // Refresh the cached layout if a song is already playing.
     unawaited(audioHandler.getEqualizerParameters());
   }
 
   @override
   void dispose() {
+    // A slider value that was only debounced so far must not be lost
+    // when the section leaves the tree before the timer fires.
+    _persistTimer?.cancel();
+    if (_persistPending) {
+      _persistPending = false;
+      unawaited(audioHandler.setEqualizerBandGains(List.of(_gains)));
+    }
     equalizerBandMetadata.removeListener(_onMetadataChanged);
+    equalizerEnabled.removeListener(_onEnabledChanged);
+    equalizerBandGains.removeListener(_onGainsChanged);
     super.dispose();
   }
 
   void _onMetadataChanged() {
     if (!mounted) return;
-    setState(() => _gains = _paddedGains());
+    setState(() {
+      _gains = _paddedGains();
+      _activePreset = _matchingPreset(_gains);
+    });
+  }
+
+  void _onEnabledChanged() {
+    if (!mounted || _enabled == equalizerEnabled.value) return;
+    setState(() => _enabled = equalizerEnabled.value);
+  }
+
+  void _onGainsChanged() {
+    if (!mounted) return;
+    final gains = _paddedGains();
+    // Echo of our own persist: already shown. Anything else is an
+    // external change (restore/sync) and wins over a pending drag
+    // persist, which would otherwise overwrite it 300 ms later.
+    if (_gainsEqual(gains, _gains)) return;
+    _persistTimer?.cancel();
+    _persistPending = false;
+    setState(() {
+      _gains = gains;
+      _activePreset = _matchingPreset(_gains);
+    });
+  }
+
+  bool _gainsEqual(List<double> a, List<double> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if ((a[i] - b[i]).abs() > 0.001) return false;
+    }
+    return true;
+  }
+
+  String? _matchingPreset(List<double> gains) {
+    for (final preset in _presetIds) {
+      if (_gainsEqual(gains, _presetGains(preset))) return preset;
+    }
+    return null;
+  }
+
+  /// Persists the current slider gains (full list, so bands adjusted
+  /// in quick succession cannot overwrite each other via a stale
+  /// single-band write). Debounced during a drag, immediate at its end.
+  void _schedulePersistGains({bool immediate = false}) {
+    _persistTimer?.cancel();
+    if (immediate) {
+      _persistPending = false;
+      unawaited(audioHandler.setEqualizerBandGains(List.of(_gains)));
+      return;
+    }
+    _persistPending = true;
+    _persistTimer = Timer(const Duration(milliseconds: 300), () {
+      _persistPending = false;
+      unawaited(audioHandler.setEqualizerBandGains(List.of(_gains)));
+    });
   }
 
   String _presetName(BuildContext context, String presetId) {
@@ -164,17 +236,27 @@ class _EqualizerSectionState extends State<EqualizerSection> {
 
   void _applyPreset(String preset) {
     final gains = _presetGains(preset);
+    _persistTimer?.cancel();
+    _persistPending = false;
     setState(() {
       _gains = gains;
       _activePreset = preset;
+      // A preset the user picks must be audible: applying gains to a
+      // disabled equalizer changed nothing they could hear.
+      _enabled = true;
     });
-    unawaited(audioHandler.setEqualizerBandGains(gains));
+    unawaited(() async {
+      await audioHandler.setEqualizerBandGains(gains);
+      await audioHandler.setEqualizerEnabled(true);
+    }());
   }
 
   void _resetBands() {
+    _persistTimer?.cancel();
+    _persistPending = false;
     setState(() {
       _gains = List<double>.filled(_gains.length, 0);
-      _activePreset = null;
+      _activePreset = _matchingPreset(_gains);
     });
     unawaited(audioHandler.resetEqualizerBands());
   }
@@ -333,11 +415,15 @@ class _EqualizerSectionState extends State<EqualizerSection> {
                                   }
                                   _activePreset = null;
                                 });
+                                // Persist during the drag (debounced),
+                                // not only on release: leaving the page
+                                // or the app dying mid-drag must not
+                                // lose the value shown.
+                                _schedulePersistGains();
                               }
                             : null,
-                        onChangeEnd: (value) => unawaited(
-                          audioHandler.setEqualizerBandGain(index, value),
-                        ),
+                        onChangeEnd: (_) =>
+                            _schedulePersistGains(immediate: true),
                       ),
                     ),
                     SizedBox(

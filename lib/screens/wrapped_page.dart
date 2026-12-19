@@ -19,18 +19,28 @@
  *     please visit: https://github.com/gokadzev/Musify
  */
 
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:material_ui/material_ui.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/services/listening_stats_service.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/theme/liquid_glass.dart';
 import 'package:musify/utilities/platform_utils.dart';
 import 'package:musify/utilities/recap_share.dart';
 import 'package:musify/utilities/wrapped_utils.dart';
 import 'package:musify/widgets/listening_spline_chart.dart';
 import 'package:musify/widgets/no_artwork_cube.dart';
+
+/// Stats store original names; Wrapped shows the user-chosen name.
+String _displayTitle(Map song) =>
+    displaySongTitle(song['ytid'], song['title']?.toString() ?? '');
+
+String _displayArtist(Map song) =>
+    displaySongArtist(song['ytid'], song['artist']?.toString() ?? '');
 
 /// The yearly Wrapped, shown as full-screen story cards.
 class WrappedPage extends StatefulWidget {
@@ -45,17 +55,36 @@ class _WrappedPageState extends State<WrappedPage> {
   // Must match the number of cards in _buildStories.
   final List<GlobalKey> _cardKeys = List.generate(8, (_) => GlobalKey());
   int _index = 0;
+  Timer? _liveTimer;
 
   @override
   void initState() {
     super.initState();
     // Fold the running playback session into the stats so the first
     // summary already includes the song playing right now.
+    _checkpoint();
+    // Live while Wrapped is open: without a timer the summary froze
+    // at open time during playback, and a long song's listening time
+    // was only checkpointed on pause/track change. Every 10 s the
+    // running session is folded in (revision rebuilds the cards) and
+    // flushed to disk.
+    _liveTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _checkpoint(),
+    );
+  }
+
+  void _checkpoint() {
     listeningStatsService.recordListeningSessionProgress();
+    unawaited(
+      listeningStatsService.flush().catchError((Object _) {}),
+    );
   }
 
   @override
   void dispose() {
+    _liveTimer?.cancel();
+    _checkpoint();
     _pageController.dispose();
     super.dispose();
   }
@@ -81,9 +110,14 @@ class _WrappedPageState extends State<WrappedPage> {
     return Scaffold(
       backgroundColor: ultraDark,
       body: SafeArea(
-        child: ValueListenableBuilder<int>(
-          valueListenable: listeningStatsService.revision,
-          builder: (context, _, __) {
+        // Rebuild on stats changes and on rename/restore: stats store
+        // original names, Wrapped shows the user-chosen ones.
+        child: ListenableBuilder(
+          listenable: Listenable.merge([
+            listeningStatsService.revision,
+            songNameOverrides,
+          ]),
+          builder: (context, _) {
             final summary = buildWrappedSummary(
               listeningStatsService.yearMonths,
               listeningStatsService.year,
@@ -658,7 +692,7 @@ class _TopSongsCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  top.song['title'] ?? '',
+                  _displayTitle(top.song),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
@@ -670,7 +704,7 @@ class _TopSongsCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${top.song['artist']} · ${context.l10n!.wrappedPlays(top.plays)}',
+                  '${_displayArtist(top.song)} · ${context.l10n!.wrappedPlays(top.plays)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
@@ -684,9 +718,9 @@ class _TopSongsCard extends StatelessWidget {
                   for (var i = 0; i < otherSongs.length; i++)
                     _RankRow(
                       rank: i + 2,
-                      title: otherSongs[i].song['title'] ?? '',
+                      title: _displayTitle(otherSongs[i].song),
                       subtitle:
-                          '${otherSongs[i].song['artist'] ?? ''} · '
+                          '${_displayArtist(otherSongs[i].song)} · '
                           '${context.l10n!.wrappedPlays(otherSongs[i].plays)}',
                       song: otherSongs[i].song,
                     ),
@@ -787,14 +821,14 @@ class _RepeatSongCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            top.song['title']?.toString() ?? '',
+                            _displayTitle(top.song),
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: _headlineStyle.copyWith(fontSize: 27),
                           ),
                           const SizedBox(height: 5),
                           Text(
-                            top.song['artist']?.toString() ?? '',
+                            _displayArtist(top.song),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -988,7 +1022,7 @@ class _MonthsCard extends StatelessWidget {
                             ),
                           ),
                           Text(
-                            song['title']?.toString() ?? '',
+                            _displayTitle(song),
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
@@ -1095,7 +1129,7 @@ class _SummaryCard extends StatelessWidget {
                     const SizedBox(width: 16),
                     column(context.l10n!.wrappedTopSongs, [
                       for (final song in summary.topSongs)
-                        song.song['title']?.toString() ?? '',
+                        _displayTitle(song.song),
                     ]),
                   ],
                 ),

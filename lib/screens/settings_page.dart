@@ -36,6 +36,7 @@ import 'package:musify/services/playlist_download_service.dart';
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/router_service.dart';
 import 'package:musify/services/settings_manager.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/theme/app_themes.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/listening_stats_utils.dart';
@@ -262,18 +263,29 @@ class SettingsPage extends StatelessWidget {
 
   Widget _buildStatisticsSection(BuildContext context) {
     // Live from listeningStatsService: rebuilds whenever the stats
-    // change (revision), so spline/year total/top songs and the
-    // Wrapped entry never show a cached snapshot.
-    return ValueListenableBuilder<int>(
-      valueListenable: listeningStatsService.revision,
-      builder: (context, _, __) {
-        final year = listeningStatsService.year;
-        final totalSeconds = listeningStatsService.yearTotalSeconds;
+    // change (revision) or a song is renamed/restored, so spline/year
+    // total/top songs and the Wrapped entry never show a cached
+    // snapshot or the original name of a renamed top song.
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        listeningStatsService.revision,
+        songNameOverrides,
+      ]),
+      builder: (context, _) {
+        // Statistics count the calendar year from 1 January; only the
+        // Wrapped entry below still points at the finished previous
+        // year during January.
+        final year = listeningStatsService.currentYear;
+        final wrappedYear = listeningStatsService.year;
+        final totalSeconds = listeningStatsService.totalSecondsForYear(year);
+        final topSongs = listeningStatsService.topSongsForYear(
+          year,
+          limit: 3,
+        );
         final minutes = listeningStatsDisplayMinutes(
           totalSeconds,
-          hasQualifiedSongs: listeningStatsService.yearTopSongs().isNotEmpty,
+          hasQualifiedSongs: topSongs.isNotEmpty,
         );
-        final topSongs = listeningStatsService.yearTopSongs(limit: 3);
 
         return Column(
           children: [
@@ -300,15 +312,20 @@ class SettingsPage extends StatelessWidget {
               description: topSongs.isEmpty
                   ? null
                   : topSongs
-                        .map((s) => s['title']?.toString() ?? '')
+                        .map(
+                          (s) => displaySongTitle(
+                            s['ytid'],
+                            s['title']?.toString() ?? '',
+                          ),
+                        )
                         .where((t) => t.isNotEmpty)
                         .join(', '),
             ),
             // Wrapped lives only here (v5.3.0): always available with
-            // the current year's live data, no annual-window gate and
-            // no entry on Home anymore.
+            // live data, no annual-window gate and no entry on Home
+            // anymore. In January it is the finished previous year.
             CustomBar(
-              context.l10n!.wrappedOpen(year.toString()),
+              context.l10n!.wrappedOpen(wrappedYear.toString()),
               FluentIcons.sparkle_24_filled,
               clean: true,
               description: context.l10n!.statisticsDescription,
@@ -523,6 +540,9 @@ class SettingsPage extends StatelessWidget {
                 reloadPlaylistLibraryStateFromStorage();
                 reloadSearchHistoryFromStorage();
                 listeningStatsService.reload();
+                // Queue/player names + live EQ follow the restored
+                // state, not just the settings/library notifiers.
+                await propagateRestoredStateToPlayer();
                 await audioHandler.setShuffleMode(
                   shuffleNotifier.value
                       ? AudioServiceShuffleMode.all

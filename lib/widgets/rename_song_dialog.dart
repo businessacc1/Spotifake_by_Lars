@@ -60,9 +60,11 @@ class _RenameSongDialogState extends State<RenameSongDialog> {
 
   void _handleRename() {
     final newTitle = _titleController.text.trim();
+    // Artist is optional: empty keeps the original artist, so a song
+    // can be renamed by title alone.
     final newArtist = _artistController.text.trim();
 
-    if (newTitle.isEmpty || newArtist.isEmpty) {
+    if (newTitle.isEmpty) {
       GlassErrorSnackBar.show(
         context,
         message: context.l10n!.fieldsNotEmpty,
