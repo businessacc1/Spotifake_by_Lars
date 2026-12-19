@@ -255,20 +255,17 @@ class _MobileLayout extends StatelessWidget {
   Widget _buildPortraitLayout(BuildContext context) {
     final isLive = metadata.extras?['isLive'] ?? false;
 
-    // Hoehenbudget Portrait (v5.3, Punkt 8: Bogen/Play enger
-    // und tiefer): Fix sind AppBar 52 (Button 48 + 2*2
-    // Padding), oben 4, Pille 48, unten 8, zusammen 112dp. Der
-    // Rest geht 3:5 an Cover-Flaeche und Controls. Beispiel
-    // kleines Handy 360x640 mit ca. 48dp SafeArea: Inhalt 592,
-    // Expanded 480, Cover 180, Controls 300. Darin: Titelblock
-    // ca. 68, Abstand 20, Bogen (315 breit, gedeckelt) ca. 107
-    // + Zeiten 20, Abstand 6, Play-Button ca. 63, zusammen
-    // ca. 284. Es bleiben ca. 16dp Luft zwischen Play-Button
-    // und Pille, keine Ueberlappung. Bei 412x640 (Play ca. 80,
-    // Titel ca. 59) sind es ca. 292 von 300, also ca. 8dp Luft.
-    // Auf hoeheren Geraeten waechst nur der Abstand ueber dem
-    // Bogen (siehe now_playing_controls.dart), der Cluster
-    // bleibt unten bei der Pille.
+    // Hoehenbudget Portrait (v5.5, Punkte 3+5): Fix sind
+    // AppBar 52 (Button 48 + 2*2 Padding), oben 4, Pille 48,
+    // unten 4, zusammen 108dp. Der Rest geht 3:5 an
+    // Cover-Flaeche und Controls. Titel + Kuenstler stehen
+    // direkt ueber dem Halbbogen, der ganze Cluster sitzt
+    // tief unten bei der Pille (Details und Kollisions-
+    // Rechnung in now_playing_controls.dart: 8dp Reserve
+    // zwischen Play-Button und Tools-Pille, keine
+    // Ueberlappung). Auf hoeheren Geraeten waechst nur die
+    // freie Flaeche ueber dem Titel, nicht der Abstand
+    // zwischen Titel und Bogen.
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Column(
@@ -302,7 +299,9 @@ class _MobileLayout extends StatelessWidget {
             isLargeScreen: isLargeScreen,
             lyricsController: lyricsController,
           ),
-          const SizedBox(height: 8),
+          // Nur 4dp unter der Pille (SafeArea kommt dazu),
+          // damit der Player-Cluster tiefer sitzen kann.
+          const SizedBox(height: 4),
         ],
       ),
     );

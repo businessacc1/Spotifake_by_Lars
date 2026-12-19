@@ -87,8 +87,13 @@ class ArcProgress extends StatelessWidget {
                 );
               },
             ),
+            // Zeiten eng unter den Bogenenden (14dp statt 26):
+            // Der Titel/Bogen-Cluster sitzt tiefer und ragt in
+            // die Play-Zeile; mit 14dp endet der Zeit-Text bei
+            // ca. x=48 und bleibt seitlich klar vor den
+            // Vor/Zurueck-Buttons (ab ca. x=57), keine Kollision.
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 26),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [

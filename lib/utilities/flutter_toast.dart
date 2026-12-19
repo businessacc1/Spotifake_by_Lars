@@ -30,6 +30,8 @@ void showToast(
   Duration duration = const Duration(seconds: 3),
   IconData? icon,
 }) {
+  // Leere Meldung = gar keine Snackbar, nie eine leere Box.
+  if (text.trim().isEmpty) return;
   final colorScheme = Theme.of(context).colorScheme;
   final isMiniPlayerVisible = audioHandler.mediaItem.value != null;
   final bottomMargin =
@@ -71,6 +73,8 @@ void showToastWithButton(
   Duration duration = const Duration(seconds: 3),
   IconData? icon,
 }) {
+  // Leere Meldung = gar keine Snackbar, nie eine leere Box.
+  if (text.trim().isEmpty) return;
   final colorScheme = Theme.of(context).colorScheme;
   final isMiniPlayerVisible = audioHandler.mediaItem.value != null;
   final bottomMargin =
@@ -97,10 +101,12 @@ void showToastWithButton(
           ),
         ],
       ),
-      action: SnackBarAction(
-        label: buttonName,
-        onPressed: () => onPressedToast(),
-      ),
+      action: buttonName.trim().isEmpty
+          ? null
+          : SnackBarAction(
+              label: buttonName,
+              onPressed: () => onPressedToast(),
+            ),
       persist: false,
       duration: duration,
     ),

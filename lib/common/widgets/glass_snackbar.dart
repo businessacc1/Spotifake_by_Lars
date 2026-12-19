@@ -24,9 +24,15 @@ import 'package:musify/theme/app_typography.dart';
 import 'package:musify/theme/liquid_glass.dart';
 
 /// A snackbar with a fully opaque solid surface.
-class GlassSnackBar extends SnackBar {
-  const GlassSnackBar({super.content = const SizedBox(),
-    super.key,
+///
+/// Bewusst KEINE SnackBar-Unterklasse: SnackBar ist ein
+/// StatefulWidget, ein build()-Override in einer Unterklasse wird
+/// nie aufgerufen. Die alte Fassung uebergab deshalb
+/// `content: SizedBox()` an die echte SnackBar und zeigte nur eine
+/// leere Box ohne Text. Stattdessen baut [buildSnackBar] eine echte
+/// SnackBar, deren content die sichtbare Box samt Meldungstext ist.
+class GlassSnackBar {
+  const GlassSnackBar({
     required this.message,
     this.actionLabel,
     this.onActionPressed,
@@ -36,6 +42,8 @@ class GlassSnackBar extends SnackBar {
     this.margin = const EdgeInsets.all(16),
     this.borderRadius = 16,
     this.opacity = 1.0,
+    this.contentPadding =
+        const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
   });
 
   final String message;
@@ -47,68 +55,84 @@ class GlassSnackBar extends SnackBar {
   final EdgeInsetsGeometry margin;
   final double borderRadius;
   final double opacity;
+  final EdgeInsetsGeometry contentPadding;
 
-  @override
-  Widget build(BuildContext context) {
+  /// Die echte SnackBar mit Meldungstext als content.
+  SnackBar buildSnackBar(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final hasAction = actionLabel != null &&
+        actionLabel!.trim().isNotEmpty &&
+        onActionPressed != null;
 
     return SnackBar(
-      content: LiquidGlassContainer(
-        radius: borderRadius,
-        // Komplett deckende Volltonfarbe: Pop-ups sind nie
-        // transparent, Text bleibt ueber jedem Inhalt lesbar.
-        opacity: opacity < 1.0 ? 1.0 : opacity,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              IconTheme(
-                data: IconThemeData(color: accentGreen, size: 20),
-                child: icon!,
-              ),
-              const SizedBox(width: 12),
-            ],
-            Expanded(
-              child: Text(
-                message,
-                style: TextStyle(color: colorScheme.onSurface),
-              ),
-            ),
-            if (actionLabel != null && onActionPressed != null) ...[
-              const SizedBox(width: 12),
-              Flexible(
-                child: LiquidGlassAccentCard(
-                radius: 8,
-                filled: true,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                child: TextButton(
-                  onPressed: () {
-                    onActionPressed!();
-                    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                  },
-                  style: TextButton.styleFrom(
-                    foregroundColor: ultraDark,
-                    padding: EdgeInsets.zero,
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: Text(
-                    actionLabel!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.sizeBodySmall),
-                  ),
+      // Builder: frischer Context unter dem ScaffoldMessenger fuer
+      // hideCurrentSnackBar, auch wenn der Aufrufer-Context (z. B.
+      // ein Dialog) bis zum Tippen schon geschlossen ist.
+      content: Builder(
+        builder: (context) => LiquidGlassContainer(
+          radius: borderRadius,
+          // Komplett deckende Volltonfarbe: Pop-ups sind nie
+          // transparent, Text bleibt ueber jedem Inhalt lesbar.
+          opacity: opacity < 1.0 ? 1.0 : opacity,
+          padding: contentPadding,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                IconTheme(
+                  data: IconThemeData(color: accentGreen, size: 20),
+                  child: icon!,
                 ),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: Text(
+                  message,
+                  style: TextStyle(color: colorScheme.onSurface),
                 ),
               ),
+              if (hasAction) ...[
+                const SizedBox(width: 12),
+                Flexible(
+                  child: LiquidGlassAccentCard(
+                    radius: 8,
+                    filled: true,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: TextButton(
+                      onPressed: () {
+                        onActionPressed!();
+                        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                      },
+                      style: TextButton.styleFrom(
+                        foregroundColor: ultraDark,
+                        padding: EdgeInsets.zero,
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: Text(
+                        actionLabel!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: AppType.sizeBodySmall,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
       behavior: behavior,
       margin: margin,
       duration: duration,
+      // Kein zusaetzliches SnackBar-Padding: die sichtbare Box ist
+      // der Container im Content, sie bringt ihr Padding selbst mit.
+      padding: EdgeInsets.zero,
       // Nur die SnackBar-Huelle ist transparent; die sichtbare
       // Flaeche ist der deckende Container im Content.
       backgroundColor: Colors.transparent,
@@ -117,7 +141,8 @@ class GlassSnackBar extends SnackBar {
     );
   }
 
-  /// Shows the snackbar.
+  /// Shows the snackbar. Leere Meldung = gar keine Snackbar,
+  /// nie eine leere Box.
   static void show(
     BuildContext context, {
     required String message,
@@ -129,7 +154,10 @@ class GlassSnackBar extends SnackBar {
     EdgeInsetsGeometry margin = const EdgeInsets.all(16),
     double borderRadius = 16,
     double opacity = 1.0,
+    EdgeInsetsGeometry contentPadding =
+        const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
   }) {
+    if (message.trim().isEmpty) return;
     ScaffoldMessenger.of(context).showSnackBar(
       GlassSnackBar(
         message: message,
@@ -141,15 +169,15 @@ class GlassSnackBar extends SnackBar {
         margin: margin,
         borderRadius: borderRadius,
         opacity: opacity,
-      ),
+        contentPadding: contentPadding,
+      ).buildSnackBar(context),
     );
   }
 }
 
 /// A toast-like snackbar (no action, auto-dismiss), fully opaque.
-class GlassToast extends SnackBar {
-  const GlassToast({super.content = const SizedBox(),
-    super.key,
+class GlassToast {
+  const GlassToast({
     required this.message,
     this.icon,
     this.duration = const Duration(seconds: 3),
@@ -163,46 +191,7 @@ class GlassToast extends SnackBar {
   final double borderRadius;
   final double opacity;
 
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return SnackBar(
-      content: LiquidGlassContainer(
-        radius: borderRadius,
-        opacity: opacity < 1.0 ? 1.0 : opacity,
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              IconTheme(
-                data: IconThemeData(color: accentGreen, size: 20),
-                child: icon!,
-              ),
-              const SizedBox(width: 12),
-            ],
-            Flexible(
-              child: Text(
-                message,
-                style: TextStyle(color: colorScheme.onSurface),
-              ),
-            ),
-          ],
-        ),
-      ),
-      behavior: SnackBarBehavior.floating,
-      margin: const EdgeInsets.all(16),
-      duration: duration,
-      // Nur die SnackBar-Huelle ist transparent; die sichtbare
-      // Flaeche ist der deckende Container im Content.
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      dismissDirection: DismissDirection.horizontal,
-    );
-  }
-
-  /// Shows the toast.
+  /// Shows the toast. Leere Meldung = gar keine Snackbar.
   static void show(
     BuildContext context, {
     required String message,
@@ -211,14 +200,15 @@ class GlassToast extends SnackBar {
     double borderRadius = 16,
     double opacity = 1.0,
   }) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      GlassToast(
-        message: message,
-        icon: icon,
-        duration: duration,
-        borderRadius: borderRadius,
-        opacity: opacity,
-      ),
+    GlassSnackBar.show(
+      context,
+      message: message,
+      icon: icon,
+      duration: duration,
+      borderRadius: borderRadius,
+      opacity: opacity,
+      contentPadding:
+          const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
     );
   }
 }
@@ -226,7 +216,6 @@ class GlassToast extends SnackBar {
 /// A success-themed opaque snackbar.
 class GlassSuccessSnackBar extends GlassSnackBar {
   const GlassSuccessSnackBar({
-    super.key,
     required super.message,
     super.actionLabel,
     super.onActionPressed,
@@ -246,13 +235,13 @@ class GlassSuccessSnackBar extends GlassSnackBar {
     VoidCallback? onActionPressed,
     Duration duration = const Duration(seconds: 4),
   }) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      GlassSuccessSnackBar(
-        message: message,
-        actionLabel: actionLabel,
-        onActionPressed: onActionPressed,
-        duration: duration,
-      ),
+    GlassSnackBar.show(
+      context,
+      message: message,
+      actionLabel: actionLabel,
+      onActionPressed: onActionPressed,
+      icon: const Icon(Icons.check_circle_rounded, size: 20),
+      duration: duration,
     );
   }
 }
@@ -260,7 +249,6 @@ class GlassSuccessSnackBar extends GlassSnackBar {
 /// An error-themed opaque snackbar.
 class GlassErrorSnackBar extends GlassSnackBar {
   const GlassErrorSnackBar({
-    super.key,
     required super.message,
     super.actionLabel,
     super.onActionPressed,
@@ -280,13 +268,13 @@ class GlassErrorSnackBar extends GlassSnackBar {
     VoidCallback? onActionPressed,
     Duration duration = const Duration(seconds: 5),
   }) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      GlassErrorSnackBar(
-        message: message,
-        actionLabel: actionLabel,
-        onActionPressed: onActionPressed,
-        duration: duration,
-      ),
+    GlassSnackBar.show(
+      context,
+      message: message,
+      actionLabel: actionLabel,
+      onActionPressed: onActionPressed,
+      icon: const Icon(Icons.error_rounded, size: 20),
+      duration: duration,
     );
   }
 }
@@ -294,7 +282,6 @@ class GlassErrorSnackBar extends GlassSnackBar {
 /// An info-themed opaque snackbar.
 class GlassInfoSnackBar extends GlassSnackBar {
   const GlassInfoSnackBar({
-    super.key,
     required super.message,
     super.actionLabel,
     super.onActionPressed,
@@ -314,13 +301,13 @@ class GlassInfoSnackBar extends GlassSnackBar {
     VoidCallback? onActionPressed,
     Duration duration = const Duration(seconds: 4),
   }) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      GlassInfoSnackBar(
-        message: message,
-        actionLabel: actionLabel,
-        onActionPressed: onActionPressed,
-        duration: duration,
-      ),
+    GlassSnackBar.show(
+      context,
+      message: message,
+      actionLabel: actionLabel,
+      onActionPressed: onActionPressed,
+      icon: const Icon(Icons.info_rounded, size: 20),
+      duration: duration,
     );
   }
 }

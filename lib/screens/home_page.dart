@@ -192,7 +192,7 @@ class _HomePageState extends State<HomePage> {
                 );
               },
             ),
-            const _CompactStatsStrip(),
+            const _HomeStatsStrip(),
             _buildSuggestedPlaylists(playlistHeight),
             _buildSuggestedPlaylists(playlistHeight, showOnlyLiked: true),
             _buildRecommendedSongsSection(),
@@ -306,16 +306,18 @@ class _HomePageState extends State<HomePage> {
 
 }
 
-/// Kompakte Hörstatistik-Zeile auf Home (Korrektur zu Punkt 18):
-/// Die grosse Recap-Karte bleibt weg und Wrapped bleibt in den
-/// Einstellungen unter Statistiken – hier nur eine schmale,
-/// einzeilige Anzeige (Hörzeit des laufenden Monats + Top-Song),
-/// live aus [listeningStatsService] über dessen `revision`.
-/// Kein Wrapped-Zugang: ein Tipp führt nur in die Einstellungen.
-/// Ohne Daten im laufenden Monat verschwindet die Zeile ganz,
-/// statt Platz für eine leere Karte zu belegen.
-class _CompactStatsStrip extends StatelessWidget {
-  const _CompactStatsStrip();
+/// Hörstatistik-Karte auf Home (v5.5, Punkte 3+5): bewusst
+/// viel grösser, dicker und länger als die frühere schmale
+/// Zeile (62dp hoch, Hörzeit 18pt) – jetzt ca. 126dp hoch,
+/// Hörzeit 36pt fett, grosses Icon, 2dp Rahmen, Top-Song in
+/// eigener Zeile darunter statt gequetscht daneben. Daten
+/// live aus [listeningStatsService] über dessen `revision`,
+/// Wrapped bleibt in den Einstellungen unter Statistiken;
+/// ein Tipp führt nur in die Einstellungen. Ohne Daten im
+/// laufenden Monat verschwindet die Karte ganz, statt Platz
+/// für eine leere Karte zu belegen.
+class _HomeStatsStrip extends StatelessWidget {
+  const _HomeStatsStrip();
 
   @override
   Widget build(BuildContext context) {
@@ -353,87 +355,103 @@ class _CompactStatsStrip extends StatelessWidget {
             : '${minutes}m';
 
         return Padding(
-          padding: const EdgeInsets.only(top: 10),
+          padding: const EdgeInsets.only(top: 14),
           child: Material(
             color: colorScheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(22),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: () => context.go(NavigationManager.settingsPath),
               child: Container(
-                constraints: const BoxConstraints(minHeight: 62),
+                constraints: const BoxConstraints(minHeight: 118),
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
+                  horizontal: 22,
+                  vertical: 24,
                 ),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: colorScheme.outlineVariant),
+                  borderRadius: BorderRadius.circular(22),
+                  // Dickerer Rahmen (2 statt 1).
+                  border: Border.all(
+                    color: colorScheme.outlineVariant,
+                    width: 2,
+                  ),
                 ),
                 child: Row(
                   children: [
                     Icon(
                       FluentIcons.data_usage_24_filled,
-                      size: 24,
+                      size: 44,
                       color: colorScheme.primary,
                     ),
-                    const SizedBox(width: 8),
-                    // Hörzeit bleibt sichtbar; bei wenig Platz
-                    // kürzt zuerst der Top-Song (Expanded unten),
-                    // diese Zeile ellipsiert erst als letzte.
-                    Flexible(
-                      child: Text.rich(
-                        TextSpan(
-                          children: [
-                            TextSpan(
-                              text:
-                                  '${context.l10n!.statisticsThisMonth}  ',
-                              style: TextStyle(
-                                fontSize: AppType.sizeBody,
-                                fontWeight: FontWeight.w500,
-                                color: muted,
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.baseline,
+                            textBaseline: TextBaseline.alphabetic,
+                            children: [
+                              // Label kürzt zuerst, die Hörzeit
+                              // bleibt immer voll sichtbar.
+                              Flexible(
+                                child: Text(
+                                  context.l10n!.statisticsThisMonth,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: AppType.sizeHeadlineSmall,
+                                    fontWeight: FontWeight.w600,
+                                    color: muted,
+                                  ),
+                                ),
                               ),
-                            ),
-                            TextSpan(
-                              text: listeningTime,
-                              style: TextStyle(
-                                fontSize: AppType.sizeHeadlineSmall,
-                                fontWeight: FontWeight.w700,
-                                color: colorScheme.onSurface,
+                              const SizedBox(width: 12),
+                              Text(
+                                listeningTime,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  fontSize: AppType.sizeDisplay,
+                                  height: 1.1,
+                                  fontWeight: FontWeight.w800,
+                                  color: colorScheme.onSurface,
+                                ),
                               ),
+                            ],
+                          ),
+                          if (topTitle.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Icon(
+                                  FluentIcons.music_note_1_24_regular,
+                                  size: 28,
+                                  color: muted,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    topTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: AppType.sizeHeadlineSmall,
+                                      fontWeight: FontWeight.w600,
+                                      color: muted,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        ],
                       ),
                     ),
-                    if (topTitle.isNotEmpty) ...[
-                      const SizedBox(width: 10),
-                      Icon(
-                        FluentIcons.music_note_1_24_regular,
-                        size: 18,
-                        color: muted,
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          topTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: AppType.sizeBody,
-                            fontWeight: FontWeight.w500,
-                            color: muted,
-                          ),
-                        ),
-                      ),
-                    ] else
-                      const Spacer(),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: 8),
                     Icon(
                       FluentIcons.chevron_right_24_regular,
-                      size: 20,
+                      size: 30,
                       color: muted,
                     ),
                   ],

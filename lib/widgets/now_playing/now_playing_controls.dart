@@ -95,30 +95,38 @@ class NowPlayingControls extends StatelessWidget {
         final fontScale =
             (isCompact ? 0.9 : 1.0) / textScale.clamp(1.0, 1.3);
 
-        // v5.3 (Punkt 8): Bogen, Play und Vor/Zurueck als enger
-        // Cluster deutlich tiefer. Der Abstand Bogen->Play ist
-        // klein (6 statt 14), dafuer waechst der Abstand
-        // Titel->Bogen: Basis 20 statt 10, auf hoeheren
-        // Bildschirmen kommt 85% der Zusatzhoehe ueber dem
-        // 300dp-Slot dazu (gedeckelt auf 110), der Cluster wird
-        // also Richtung Pille geschoben statt oben zu kleben.
-        // Hoehenbudget 360x640 (ca. 48dp SafeArea, Slot 300dp,
-        // Rechnung in now_playing_page.dart): Titel ca. 68 +
-        // Abstand 20 + Bogen ca. 107 + Zeiten ca. 20 + Abstand 6
-        // + Play ca. 63 = ca. 284, es bleiben ca. 16dp Luft zur
-        // Pille. Unguenstigster Fall 412x640 (Play ca. 80):
-        // ca. 292 von 300, ca. 8dp Luft, keine Kollision. Bei
-        // groesserer SafeArea/Schrift greift die Compact-Stufe
-        // bzw. die FittedBox unten skaliert minimal herunter,
-        // statt dass etwas ueberlaeuft.
-        final extraDown =
-            ((availableHeight - 300) * 0.85).clamp(0.0, 110.0).toDouble();
-        final arcTopGap = isVeryCompact
-            ? 10.0
+        // v5.5 (Punkte 3+5, Korrektur): Songname + Kuenstler
+        // viel tiefer, direkt ueber dem Halbbogen, und der
+        // Bogen selbst nochmals deutlich tiefer. Frueher wuchs
+        // der Abstand Titel->Bogen auf hohen Geraeten auf bis
+        // 126dp (Titel klebte oben, Bogen weit darunter) und
+        // der Bogen war nur per Transform um 12dp verschoben.
+        // Jetzt: fester kleiner Abstand Titel->Bogen (6dp,
+        // plus 14dp Bogen-Innenrand = ca. 20dp zwischen
+        // Kuenstler und Bogenstrich) und Titel+Bogen als
+        // Cluster um 32dp nach unten verschoben (Compact 18,
+        // VeryCompact 12). Die Spalte ist unten verankert
+        // (FittedBox bottomCenter), die freie Hoehe landet
+        // also ueber dem Titel statt zwischen Titel und Bogen.
+        //
+        // Keine Kollision mit den Tools (Pille darunter):
+        // Play-Button bleibt unveraendert und haelt 8dp
+        // Reserve zur Pille (siehe Spaltenende). Der Bogen
+        // ragt visuell in die Play-Zeile hinein (Zeiten
+        // enden ca. 24dp unter deren Oberkante), aber nur
+        // seitlich: Zeiten stehen bei 14dp Seitenabstand
+        // (Textende ca. x=48), Vor/Zurueck beginnen erst ab
+        // ca. x=57 (320dp Geraet) bzw. x=86 (412dp), und die
+        // Bogenenden liegen bei ca. x=15. Play ist mittig,
+        // dort ist der Bogen hohl. Hit-Tests gewinnen die
+        // spaeteren Kinder (Play-Zeile liegt ueber dem Bogen).
+        final arcTopGap = isVeryCompact ? 4.0 : 6.0;
+        final clusterShift = isVeryCompact
+            ? 12.0
             : isCompact
-            ? 14.0
-            : 16.0 + extraDown;
-        const playTopGap = 4.0;
+            ? 18.0
+            : 32.0;
+        const playTopGap = 8.0;
 
         // Bogenbreite an die Slot-Hoehe koppeln: Auf breiten, aber
         // niedrigen Bildschirmen (z. B. 412x640) wuerde der volle
@@ -129,9 +137,9 @@ class NowPlayingControls extends StatelessWidget {
             .clamp(0.0, isDesktop ? 400.0 : constraints.maxWidth)
             .toDouble();
 
-        // Cluster unten verankert (bottomCenter) mit 12dp
+        // Cluster unten verankert (bottomCenter) mit 8dp
         // Reserve am Spaltenende zur Pille darunter: Play-Button
-        // kann die Pille nie beruehren, auch nicht wenn die
+        // kann die Tools-Pille nie beruehren, auch nicht wenn die
         // FittedBox bei sehr grosser Schrift / kleinem Slot den
         // ganzen Block herunterskaliert statt zu ueberlaufen
         // (Reserve skaliert dann nur minimal mit).
@@ -143,72 +151,94 @@ class NowPlayingControls extends StatelessWidget {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
-                children: [
-              Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: isDesktop ? 16 : 24,
-                  vertical: spacing,
-                ),
-                // Displayed name follows a rename immediately; the
-                // MediaItem itself (notification etc.) is unchanged.
-                child: ValueListenableBuilder(
-                  valueListenable: songNameOverrides,
-                  builder: (_, __, ___) => Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onLongPress: () => _copyNowPlayingSong(context, metadata),
-                      child: MarqueeTextWidget(
-                        text: displaySongTitle(
-                          metadata.extras?['ytid'],
-                          metadata.title,
+              children: [
+                // Titel + Kuenstler + Bogen als ein Cluster
+                // deutlich tiefer (clusterShift, siehe oben).
+                // Layout-Hoehe bleibt gleich, nur die Malerei
+                // und Hit-Tests wandern nach unten; die freie
+                // Hoehe ueber dem Titel waechst entsprechend.
+                Transform.translate(
+                  offset: Offset(0, clusterShift),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        // Kein Padding unten: Kuenstler steht
+                        // direkt ueber dem Bogen (nur arcTopGap).
+                        padding: EdgeInsets.fromLTRB(
+                          isDesktop ? 16 : 24,
+                          spacing,
+                          isDesktop ? 16 : 24,
+                          0,
                         ),
-                        fontColor: Colors.white,
-                        fontSize: titleFontSize * fontScale,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    SizedBox(height: spacing),
-                    if (metadata.artist != null ||
-                        hasSongNameOverride(metadata.extras?['ytid']))
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: canOpenArtist
-                            ? () => _openArtistPage(context, metadata)
-                            : null,
-                        onLongPress: () => _copyNowPlayingSong(context, metadata),
-                        child: MarqueeTextWidget(
-                          text: displaySongArtist(
-                            metadata.extras?['ytid'],
-                            metadata.artist ?? '',
+                        // Displayed name follows a rename
+                        // immediately; the MediaItem itself
+                        // (notification etc.) is unchanged.
+                        child: ValueListenableBuilder(
+                          valueListenable: songNameOverrides,
+                          builder: (_, __, ___) => Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onLongPress: () =>
+                                    _copyNowPlayingSong(context, metadata),
+                                child: MarqueeTextWidget(
+                                  text: displaySongTitle(
+                                    metadata.extras?['ytid'],
+                                    metadata.title,
+                                  ),
+                                  fontColor: Colors.white,
+                                  fontSize: titleFontSize * fontScale,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              SizedBox(height: spacing),
+                              if (metadata.artist != null ||
+                                  hasSongNameOverride(
+                                    metadata.extras?['ytid'],
+                                  ))
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: canOpenArtist
+                                      ? () =>
+                                            _openArtistPage(context, metadata)
+                                      : null,
+                                  onLongPress: () => _copyNowPlayingSong(
+                                    context,
+                                    metadata,
+                                  ),
+                                  child: MarqueeTextWidget(
+                                    text: displaySongArtist(
+                                      metadata.extras?['ytid'],
+                                      metadata.artist ?? '',
+                                    ),
+                                    fontColor: Colors.white70,
+                                    fontSize: artistFontSize * fontScale,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                            ],
                           ),
-                          fontColor: Colors.white70,
-                          fontSize: artistFontSize * fontScale,
-                          fontWeight: FontWeight.w500,
                         ),
                       ),
-                  ],
+                      SizedBox(height: arcTopGap),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: arcMaxWidth),
+                        child: const ArcProgress(),
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              SizedBox(height: arcTopGap),
-              // v5.5: Bogen tiefer, Play-Button bleibt exakt gleich.
-              Transform.translate(
-                offset: const Offset(0, 12),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: arcMaxWidth),
-                  child: const ArcProgress(),
-                ),
-              ),
-              SizedBox(height: playTopGap),
+                SizedBox(height: playTopGap),
                 PlayerControlButtons(
                   metadata: metadata,
                   iconSize: adjustedIconSize * iconScale,
                   miniIconSize: adjustedMiniIconSize * iconScale,
                 ),
-                // Feste Reserve zur Pille darunter (keine Kollision).
-                const SizedBox(height: 12),
+                // Feste Reserve zur Tools-Pille darunter:
+                // 8dp Abstand, keine Kollision.
+                const SizedBox(height: 8),
               ],
             ),
           ),

@@ -174,6 +174,13 @@ class MusifyAudioHandler extends BaseAudioHandler {
   Duration? _pendingHandoverPosition;
   String? _pendingHandoverYtid;
   AudioPlayer? _handoverLivePlayer;
+  // Handover alignment: while the muted main player catches up to
+  // the overlap position at boosted speed, the user's speed is kept
+  // here (setSpeed updates it instead of the boosted main player).
+  // _handoverSwapped marks that the synchronous swap already made
+  // the main player audible, so volume changes go straight to it.
+  double? _handoverUserSpeed;
+  bool _handoverSwapped = false;
 
   // Wiedergabe-Wiederaufnahme (v5.2 Zusatz): Queue, Index, Position,
   // Shuffle und Spielzustand werden persistent gespeichert und beim
@@ -2871,6 +2878,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
       );
       _crossfadePlayer = player;
       await player.setVolume(0);
+      // Same speed as the main player, or the overlap position
+      // drifts away from where the main player later takes over.
+      try {
+        await player.setSpeed(audioPlayer.speed);
+      } catch (_) {}
       if (!_isCrossfadeCurrent(generation, player)) return;
 
       final playback = await _resolvePlaybackSource(cloneMap(nextSong));
@@ -3011,8 +3023,6 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
     final handoverPosition = nextPlayer.position;
     final targetYtid = _queueList[nextIndex]['ytid']?.toString();
-    final baseVolume = _crossfadeBaseVolume;
-    final volumeGeneration = _volumeGeneration;
     final queueGeneration = _queueGeneration;
     final transition = _songTransitionCounter;
 
@@ -3023,16 +3033,20 @@ class MusifyAudioHandler extends BaseAudioHandler {
     final handoverGeneration = _crossfadeGeneration;
     _crossfadeActive = false;
     _crossfadeHandingOver = true;
+    _handoverSwapped = false;
     _crossfadePlayer = null;
     _crossfadeFromIndex = -1;
     _crossfadeTargetIndex = -1;
     _crossfadeProgress = 0;
 
     try {
-      // v5.5 Rucker-Fix: Overlap-Player NICHT pausieren. Er spielt
-      // mit voller Lautstärke weiter, während der Haupt-Player den
-      // Song lädt/seekt; erst danach wird er gestoppt. Vorher:
-      // Pause -> Laden -> ~0.5 s Stille.
+      // Overlap-Player NICHT pausieren. Er spielt mit voller
+      // Lautstärke weiter, während der Haupt-Player den Song
+      // stumm lädt/seekt; erst der synchrone Swap in
+      // _alignHandoverAndSwap stoppt ihn, exakt wenn beide
+      // Positionen übereinstimmen. Vorher: Pause -> Laden ->
+      // ~0.5 s Stille, danach Volume-Überblendung mit dem
+      // Haupt-Player hinter dem Overlap -> kurze Wiederholung.
       _handoverLivePlayer = nextPlayer;
       if (!_queuePlayWhenReady) {
         try {
@@ -3040,11 +3054,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
         } catch (_) {}
       } else {
         try {
-          await nextPlayer.setVolume(baseVolume.clamp(0.0, 1.0));
+          await nextPlayer.setVolume(_crossfadeBaseVolume.clamp(0.0, 1.0));
         } catch (_) {}
       }
-      // Haupt-Player stumm laden (alter Song-Tail), Lautstärke
-      // erst nach dem Start wieder hoch (siehe unten).
+      // Haupt-Player stumm laden (alter Song-Tail). Er bleibt
+      // stumm, bis er die Overlap-Position eingeholt hat.
       try {
         await audioPlayer.setVolume(0);
       } catch (_) {}
@@ -3057,7 +3071,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           _queueList[nextIndex]['ytid']?.toString() != targetYtid;
       if (superseded) return;
 
-      if (handoverPosition > const Duration(seconds: 1) &&
+      if (handoverPosition > Duration.zero &&
           targetYtid != null &&
           targetYtid.isNotEmpty) {
         _pendingHandoverPosition = handoverPosition;
@@ -3067,31 +3081,36 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _pendingHandoverYtid = null;
       }
       await _playFromQueue(nextIndex, playWhenReady: _queuePlayWhenReady);
-      // Haupt-Player läuft jetzt: kurz überblenden statt hart
-      // abschneiden, dann Overlap-Player stoppen.
-      if (_queuePlayWhenReady && audioPlayer.playing) {
-        for (var step = 1; step <= 4; step++) {
-          final t = step / 4;
-          try {
-            await audioPlayer.setVolume(
-              (baseVolume * t).clamp(0.0, 1.0),
-            );
-            await nextPlayer.setVolume(
-              (baseVolume * (1 - t)).clamp(0.0, 1.0),
-            );
-          } catch (_) {}
-          await Future<void>.delayed(const Duration(milliseconds: 40));
-        }
-      }
-      if (volumeGeneration == _volumeGeneration) {
-        try {
-          await audioPlayer.setVolume(baseVolume.clamp(0.0, 1.0));
-        } catch (_) {}
-      }
+      await _alignHandoverAndSwap(
+        nextPlayer,
+        nextIndex,
+        targetYtid,
+        transition,
+        queueGeneration,
+        handoverGeneration,
+      );
     } finally {
       _crossfadeHandingOver = false;
       if (identical(_handoverLivePlayer, nextPlayer)) {
         _handoverLivePlayer = null;
+      }
+      // Safety net for every non-swap exit (superseded, load error,
+      // paused): the main player was muted for the load and nothing
+      // else unmutes it. _crossfadeBaseVolume tracks user volume
+      // changes during the handover (see setVolume).
+      if (!_handoverSwapped) {
+        unawaited(
+          audioPlayer
+              .setVolume(_crossfadeBaseVolume.clamp(0.0, 1.0))
+              .catchError((Object _) {}),
+        );
+      }
+      final userSpeed = _handoverUserSpeed;
+      _handoverUserSpeed = null;
+      if (userSpeed != null) {
+        unawaited(
+          audioPlayer.setSpeed(userSpeed).catchError((Object _) {}),
+        );
       }
       try {
         await nextPlayer.stop();
@@ -3099,7 +3118,243 @@ class MusifyAudioHandler extends BaseAudioHandler {
       try {
         await nextPlayer.dispose();
       } catch (_) {}
+      // A very short next song can complete while its completion is
+      // suppressed for the handover; hand it back exactly once.
+      if (audioPlayer.processingState == ProcessingState.completed &&
+          _queuePlayWhenReady &&
+          !sleepTimerExpired &&
+          _currentLoadingIndex == -1 &&
+          _currentQueueIndex == nextIndex &&
+          _songTransitionCounter == transition + 1 &&
+          queueGeneration == _queueGeneration) {
+        await _handleSongCompletion();
+      }
     }
+  }
+
+  /// Aligns the muted main player with the still-audible overlap
+  /// player and swaps over synchronously once both positions match.
+  ///
+  /// The main player always starts BEHIND the overlap player: it
+  /// seeks to the overlap position sampled before the seek, and the
+  /// overlap keeps playing during seek + play start. Unmuting it
+  /// there (the old volume crossfade) replayed the last fraction of
+  /// a second. Instead the main player stays muted and catches up
+  /// at boosted speed while only the overlap is audible; the swap
+  /// happens in one synchronous block (main volume up, user speed
+  /// restored, overlap stopped) at the exact crossing point, so no
+  /// already-heard audio is ever repeated and nothing is skipped
+  /// beyond a few milliseconds of poll granularity.
+  Future<void> _alignHandoverAndSwap(
+    AudioPlayer nextPlayer,
+    int nextIndex,
+    String? targetYtid,
+    int transition,
+    int queueGeneration,
+    int handoverGeneration,
+  ) async {
+    bool superseded() =>
+        // _playFromQueue's own _cancelCrossfade bumped the
+        // generation exactly once; any further bump is a user
+        // skip/stop/seek superseding this handover.
+        _crossfadeGeneration != handoverGeneration + 1 ||
+        queueGeneration != _queueGeneration ||
+        // _playFromQueue bumped the counter exactly once for this load.
+        _songTransitionCounter != transition + 1 ||
+        nextIndex < 0 ||
+        nextIndex >= _queueList.length ||
+        _queueList[nextIndex]['ytid']?.toString() != targetYtid;
+
+    if (!_queuePlayWhenReady) {
+      await _freezeHandoverPaused(nextPlayer, superseded);
+      return;
+    }
+    if (superseded() || !audioPlayer.playing) {
+      // Load failed or a newer transition owns the main player; the
+      // finally in _finishCrossfade restores volume/speed and stops
+      // the overlap player.
+      return;
+    }
+
+    // Wait until the main player actually advances (buffering after
+    // the seek). The overlap stays audible meanwhile, so this wait
+    // is inaudible; only give up when it ends or stalls for good.
+    final readyDeadline = DateTime.now().add(const Duration(seconds: 15));
+    while (audioPlayer.processingState != ProcessingState.ready &&
+        audioPlayer.processingState != ProcessingState.completed &&
+        nextPlayer.processingState != ProcessingState.completed &&
+        _queuePlayWhenReady &&
+        !superseded() &&
+        DateTime.now().isBefore(readyDeadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    if (!_queuePlayWhenReady) {
+      await _freezeHandoverPaused(nextPlayer, superseded);
+      return;
+    }
+    if (superseded() ||
+        !audioPlayer.playing ||
+        audioPlayer.processingState == ProcessingState.completed ||
+        nextPlayer.processingState == ProcessingState.completed) {
+      return;
+    }
+
+    var lag = nextPlayer.position - audioPlayer.position;
+    if (lag > Duration.zero) {
+      // Catch up muted at user speed + 1x: a lag of L closes in
+      // about L seconds while only the overlap player is heard.
+      _handoverUserSpeed = audioPlayer.speed;
+      var catchUpSpeed = _handoverUserSpeed! + 1.0;
+      try {
+        await audioPlayer.setSpeed(catchUpSpeed);
+      } catch (_) {}
+      final catchUpDeadline = DateTime.now().add(
+        lag + const Duration(milliseconds: 1500),
+      );
+      while (lag > Duration.zero &&
+          _queuePlayWhenReady &&
+          !superseded() &&
+          audioPlayer.playing &&
+          audioPlayer.processingState != ProcessingState.completed &&
+          nextPlayer.processingState != ProcessingState.completed &&
+          DateTime.now().isBefore(catchUpDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 8));
+        // User changed speed mid-catch-up: setSpeed updated the
+        // stored user speed and the overlap player, so re-derive
+        // the boosted speed from it.
+        final desiredCatchUp =
+            ((_handoverUserSpeed ?? (catchUpSpeed - 1.0)) + 1.0);
+        if ((desiredCatchUp - catchUpSpeed).abs() > 0.001) {
+          catchUpSpeed = desiredCatchUp;
+          try {
+            await audioPlayer.setSpeed(catchUpSpeed);
+          } catch (_) {}
+        }
+        lag = nextPlayer.position - audioPlayer.position;
+      }
+    }
+
+    if (!_queuePlayWhenReady) {
+      await _freezeHandoverPaused(nextPlayer, superseded);
+      return;
+    }
+    if (superseded() ||
+        audioPlayer.processingState == ProcessingState.completed ||
+        nextPlayer.processingState == ProcessingState.completed) {
+      return;
+    }
+    if (lag <= Duration.zero && audioPlayer.playing) {
+      _swapHandoverNow(nextPlayer);
+      return;
+    }
+
+    // Fallback (catch-up timed out, e.g. buffering stall): freeze
+    // the overlap at its exact heard position, seek the muted main
+    // player FORWARD to it (never back), then swap. This costs a
+    // short gap for the seek, but still repeats nothing.
+    if (audioPlayer.audioSource == null ||
+        audioPlayer.processingState == ProcessingState.idle) {
+      return;
+    }
+    try {
+      await nextPlayer.pause();
+    } catch (_) {}
+    if (superseded()) return;
+    if (!superseded() && audioPlayer.position < nextPlayer.position) {
+      try {
+        await audioPlayer.seek(nextPlayer.position);
+      } catch (_) {}
+    }
+    if (!_queuePlayWhenReady) {
+      await _freezeHandoverPaused(nextPlayer, superseded);
+      return;
+    }
+    if (superseded()) return;
+    if (!audioPlayer.playing) {
+      unawaited(audioPlayer.play().catchError((Object _) {}));
+    }
+    // The seek can land short (buffering): catch up muted to the
+    // frozen overlap position before swapping, never unmute behind.
+    var frozenLag = nextPlayer.position - audioPlayer.position;
+    if (frozenLag > const Duration(milliseconds: 20)) {
+      _handoverUserSpeed ??= audioPlayer.speed;
+      try {
+        await audioPlayer.setSpeed(_handoverUserSpeed! + 1.0);
+      } catch (_) {}
+      final frozenDeadline = DateTime.now().add(
+        frozenLag + const Duration(milliseconds: 1500),
+      );
+      while (frozenLag > Duration.zero &&
+          _queuePlayWhenReady &&
+          !superseded() &&
+          audioPlayer.playing &&
+          DateTime.now().isBefore(frozenDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 8));
+        frozenLag = nextPlayer.position - audioPlayer.position;
+      }
+      if (!_queuePlayWhenReady) {
+        await _freezeHandoverPaused(nextPlayer, superseded);
+        return;
+      }
+      if (superseded()) return;
+    }
+    _swapHandoverNow(nextPlayer);
+  }
+
+  /// Paused-intent handover: freeze the overlap, move the main
+  /// player forward to the exact heard position if it is behind
+  /// (never seek back), restore speed/volume. Resuming later then
+  /// continues exactly where the overlap stopped.
+  Future<void> _freezeHandoverPaused(
+    AudioPlayer nextPlayer,
+    bool Function() superseded,
+  ) async {
+    try {
+      await nextPlayer.pause();
+    } catch (_) {}
+    final userSpeed = _handoverUserSpeed;
+    _handoverUserSpeed = null;
+    if (userSpeed != null) {
+      try {
+        await audioPlayer.setSpeed(userSpeed);
+      } catch (_) {}
+    }
+    // Forward only, and retry once if the seek lands short.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (superseded() || audioPlayer.position >= nextPlayer.position) {
+        break;
+      }
+      try {
+        await audioPlayer.seek(nextPlayer.position);
+      } catch (_) {
+        break;
+      }
+    }
+    if (!superseded()) {
+      try {
+        await audioPlayer.setVolume(_crossfadeBaseVolume.clamp(0.0, 1.0));
+      } catch (_) {}
+      _scheduleResumeSave();
+    }
+  }
+
+  /// Synchronous swap: all platform calls are initiated in the same
+  /// turn, with no await between them, so the overlap stops exactly
+  /// as the main player becomes audible at the same position.
+  void _swapHandoverNow(AudioPlayer nextPlayer) {
+    _handoverSwapped = true;
+    final userSpeed = _handoverUserSpeed;
+    _handoverUserSpeed = null;
+    if (userSpeed != null) {
+      unawaited(audioPlayer.setSpeed(userSpeed).catchError((Object _) {}));
+    }
+    unawaited(
+      audioPlayer
+          .setVolume(_crossfadeBaseVolume.clamp(0.0, 1.0))
+          .catchError((Object _) {}),
+    );
+    unawaited(nextPlayer.setVolume(0).catchError((Object _) {}));
+    unawaited(nextPlayer.stop().catchError((Object _) {}));
   }
 
   Map? _firstPlayableSong(Iterable songs) {
@@ -3376,6 +3631,16 @@ class MusifyAudioHandler extends BaseAudioHandler {
             (clamped * _crossfadeProgress).clamp(0.0, 1.0),
           );
         }
+      } else if (_crossfadeHandingOver && !_handoverSwapped) {
+        // Main player is muted and still behind the overlap player:
+        // unmuting it here would repeat already-heard audio. Track
+        // the new volume for the swap and apply it to the audible
+        // overlap player instead.
+        _crossfadeBaseVolume = clamped;
+        final handoverPlayer = _handoverLivePlayer;
+        if (handoverPlayer != null) {
+          await handoverPlayer.setVolume(clamped);
+        }
       } else {
         await audioPlayer.setVolume(clamped);
       }
@@ -3461,7 +3726,22 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> setSpeed(double speed) async {
-    await audioPlayer.setSpeed(speed);
+    if (_handoverUserSpeed != null) {
+      // Main player is muted and boosted for handover catch-up;
+      // remember the user's speed for the swap instead of slowing
+      // the catch-up down.
+      _handoverUserSpeed = speed;
+    } else {
+      await audioPlayer.setSpeed(speed);
+    }
+    // The overlap player must run at the same speed, or the
+    // handover positions drift apart.
+    try {
+      await _crossfadePlayer?.setSpeed(speed);
+    } catch (_) {}
+    try {
+      await _handoverLivePlayer?.setSpeed(speed);
+    } catch (_) {}
     _updatePlaybackState();
   }
 
@@ -3861,13 +4141,16 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _clearPendingResume();
       }
 
-      // Crossfade handover: continue where the overlap player was,
-      // instead of restarting the song from zero.
+      // Crossfade handover: seek to the overlap player's fresh
+      // position instead of restarting the song from zero. The
+      // main player still starts behind the overlap (it keeps
+      // playing during this seek + play start), so it stays muted
+      // and _alignHandoverAndSwap catches up to the exact overlap
+      // position before the synchronous swap. Never unmute here:
+      // that replayed the already-heard tail of the overlap.
       final handoverPosition = _pendingHandoverPosition;
       if (handoverPosition != null) {
         if (_pendingHandoverYtid == song['ytid']?.toString()) {
-          // v5.5: frische Position des noch laufenden Overlap-
-          // Players, sonst Wiederholung/Stille beim Wechsel.
           var target = _handoverLivePlayer?.position ?? handoverPosition;
           final knownDuration = loadedDuration ?? audioPlayer.duration;
           if (knownDuration != null &&

@@ -100,7 +100,16 @@ class _RenameSongDialogState extends State<RenameSongDialog> {
                 decoration: InputDecoration(
                   labelText: context.l10n!.name,
                   labelStyle: TextStyle(color: colorScheme.onSurfaceVariant),
+                  // Nur eine Textbox: der LiquidGlassContainer ist die
+                  // sichtbare Box. Das Theme setzt sonst filled:true
+                  // plus Outline-enabled/focusedBorder, was eine zweite
+                  // Box im Container zeichnen wuerde; border:none allein
+                  // schaltet die nicht ab.
+                  filled: false,
                   border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
                   contentPadding: EdgeInsets.zero,
                 ),
                 style: TextStyle(color: colorScheme.onSurface),
@@ -118,7 +127,16 @@ class _RenameSongDialogState extends State<RenameSongDialog> {
                 decoration: InputDecoration(
                   labelText: context.l10n!.artist,
                   labelStyle: TextStyle(color: colorScheme.onSurfaceVariant),
+                  // Nur eine Textbox: der LiquidGlassContainer ist die
+                  // sichtbare Box. Das Theme setzt sonst filled:true
+                  // plus Outline-enabled/focusedBorder, was eine zweite
+                  // Box im Container zeichnen wuerde; border:none allein
+                  // schaltet die nicht ab.
+                  filled: false,
                   border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
                   contentPadding: EdgeInsets.zero,
                 ),
                 style: TextStyle(color: colorScheme.onSurface),

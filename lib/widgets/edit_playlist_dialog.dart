@@ -96,7 +96,16 @@ class _EditPlaylistDialogState extends State<EditPlaylistDialog> {
                     FluentIcons.text_field_20_regular,
                     color: colorScheme.onSurfaceVariant,
                   ),
+                  // Nur eine Textbox: der LiquidGlassContainer ist die
+                  // sichtbare Box. Das Theme setzt sonst filled:true
+                  // plus Outline-enabled/focusedBorder, was eine zweite
+                  // Box im Container zeichnen wuerde; border:none allein
+                  // schaltet die nicht ab.
+                  filled: false,
                   border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
                   contentPadding: EdgeInsets.zero,
                 ),
               ),
