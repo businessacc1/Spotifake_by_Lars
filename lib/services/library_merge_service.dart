@@ -410,5 +410,8 @@ class LibraryMergeService {
     reloadPlaylistLibraryStateFromStorage();
     reloadSearchHistoryFromStorage();
     if (reloadRecap) listeningStatsService.reload();
+    // Merged renames/settings must reach the live queue, player and
+    // equalizer too, not only the library/settings notifiers.
+    unawaited(propagateRestoredStateToPlayer());
   }
 }
