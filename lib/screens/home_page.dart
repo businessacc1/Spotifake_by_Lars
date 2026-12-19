@@ -100,7 +100,8 @@ class _HomePageState extends State<HomePage> {
       textDirection: Directionality.of(context),
       textScaler: MediaQuery.textScalerOf(context),
     )..layout();
-    final builtByOffset = sPainter.width;
+    // Etwas weiter rechts als exakt unter dem «p» (Nutzer-Feedback).
+    final builtByOffset = sPainter.width + 10;
     sPainter.dispose();
     // AppBar-Hoehe folgt der Textskalierung (Titel + «built by
     // Lars»), sonst laeuft die Titelspalte bei grosser
