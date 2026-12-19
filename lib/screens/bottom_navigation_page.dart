@@ -155,7 +155,7 @@ class _BottomNavigationPageState extends State<BottomNavigationPage> {
                     // Schwebende Nav-Pille: horizontal eingeengt, abgerundet,
                     // schwebt mit Abstand ueber dem Ultra-Dark-Hintergrund.
                     ? Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(99),
                           child: BackdropFilter(
