@@ -181,6 +181,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
   // the main player audible, so volume changes go straight to it.
   double? _handoverUserSpeed;
   bool _handoverSwapped = false;
+  // _playFromQueue cancels the crossfade as part of the handover
+  // load itself; that one cancel must not stop the audible overlap.
+  // Every other cancel during handover (skip/seek/stop/interruption)
+  // stops it immediately instead of letting it play over the new song.
+  bool _handoverOwnCancelPending = false;
 
   // Wiedergabe-Wiederaufnahme (v5.2 Zusatz): Queue, Index, Position,
   // Shuffle und Spielzustand werden persistent gespeichert und beim
@@ -2739,6 +2744,17 @@ class MusifyAudioHandler extends BaseAudioHandler {
   Future<void> _cancelCrossfade({int? generation}) async {
     if (generation != null && generation != _crossfadeGeneration) return;
     _crossfadeGeneration++;
+    if (_crossfadeHandingOver && _handoverLivePlayer != null) {
+      if (_handoverOwnCancelPending) {
+        _handoverOwnCancelPending = false;
+      } else {
+        // Superseded handover: silence the overlap now. The finally
+        // in _finishCrossfade still disposes it and unmutes main.
+        try {
+          await _handoverLivePlayer!.stop();
+        } catch (_) {}
+      }
+    }
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
     final player = _crossfadePlayer;
@@ -3080,7 +3096,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _pendingHandoverPosition = null;
         _pendingHandoverYtid = null;
       }
+      _handoverOwnCancelPending = true;
       await _playFromQueue(nextIndex, playWhenReady: _queuePlayWhenReady);
+      _handoverOwnCancelPending = false;
       await _alignHandoverAndSwap(
         nextPlayer,
         nextIndex,
@@ -3588,7 +3606,16 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _queuePlayWhenReady = false;
     _interruptedWhilePlaying = false;
     // During a crossfade handover the next song simply loads paused.
-    if (!_crossfadeHandingOver) unawaited(_cancelCrossfade());
+    if (!_crossfadeHandingOver) {
+      unawaited(_cancelCrossfade());
+    } else {
+      // Silence the audible overlap right away, not only once the
+      // load finishes and _freezeHandoverPaused runs.
+      unawaited(
+        _handoverLivePlayer?.pause().catchError((Object _) {}) ??
+            Future<void>.value(),
+      );
+    }
     _cancelHealthyPlaybackTimer();
     _cancelErrorRetryTimer();
     _bufferingWatchdogTimer?.cancel();
