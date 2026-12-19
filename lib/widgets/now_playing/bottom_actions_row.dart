@@ -35,6 +35,7 @@ import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/mediaitem.dart';
 import 'package:musify/utilities/playlist_dialogs.dart';
 import 'package:musify/widgets/queue_list_view.dart';
+import 'package:musify/widgets/song_rename_menu.dart';
 
 class BottomActionsRow extends StatefulWidget {
   const BottomActionsRow({
@@ -115,6 +116,21 @@ class _BottomActionsRowState extends State<BottomActionsRow> {
           if (!offlineMode.value && !isLiveStream && !isLocalFile)
             _buildAddButton(context, responsiveIconSize),
           _buildShuffleButton(context, responsiveIconSize),
+          if (!isLiveStream && (audioId?.isNotEmpty ?? false))
+            _toolButton(
+              icon: FluentIcons.edit_24_regular,
+              activeIcon: FluentIcons.edit_24_filled,
+              isActive: false,
+              size: responsiveIconSize,
+              tooltip: l10n.renameSong,
+              onPressed: () => handleSongRenameMenuAction(
+                context: context,
+                value: songRenameMenuValue,
+                ytid: audioId!,
+                title: widget.metadata.title,
+                artist: widget.metadata.artist ?? '',
+              ),
+            ),
           // Queue-Button nur mobil: auf grossen Bildschirmen ist die
           // Queue daneben sichtbar (B6).
           if (!widget.isLargeScreen)
@@ -342,12 +358,7 @@ class _BottomActionsRowState extends State<BottomActionsRow> {
         color: isActive ? const Color(0xFF02CD41) : Colors.transparent,
         boxShadow: isActive
             ? const [
-                BoxShadow(
-                  color: Color(0x8C02CD41),
-                  blurRadius: 18,
-                  spreadRadius: 1,
-                ),
-                BoxShadow(color: Color(0x5902CD41), blurRadius: 6),
+                BoxShadow(color: Color(0x3302CD41), blurRadius: 8),
               ]
             : const [],
       ),

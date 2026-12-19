@@ -28,9 +28,7 @@ import 'package:musify/widgets/flip_card.dart';
 import 'package:musify/widgets/now_playing/bottom_actions_row.dart';
 import 'package:musify/widgets/now_playing/now_playing_artwork.dart';
 import 'package:musify/widgets/now_playing/now_playing_controls.dart';
-import 'package:musify/widgets/overflow_menu_button.dart';
 import 'package:musify/widgets/queue_list_view.dart';
-import 'package:musify/widgets/song_rename_menu.dart';
 
 class NowPlayingPage extends StatefulWidget {
   const NowPlayingPage({super.key});
@@ -145,8 +143,6 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     ColorScheme colorScheme,
     MediaItem metadata,
   ) {
-    final ytid = metadata.extras?['ytid']?.toString() ?? '';
-    final isLive = metadata.extras?['isLive'] == true;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: Row(
@@ -162,24 +158,6 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
             ),
             onPressed: () => Navigator.pop(context),
           ),
-          const Spacer(),
-          // Song menu for the playing song: rename / restore name.
-          if (!isLive && ytid.isNotEmpty)
-            OverflowMenuButton<String>(
-              color: Colors.white,
-              onSelected: (value) => handleSongRenameMenuAction(
-                context: context,
-                value: value,
-                ytid: ytid,
-                title: metadata.title,
-                artist: metadata.artist ?? '',
-              ),
-              itemBuilder: (context) => buildSongRenameMenuItems(
-                context: context,
-                colorScheme: colorScheme,
-                ytid: ytid,
-              ),
-            ),
         ],
       ),
     );

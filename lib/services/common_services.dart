@@ -1524,6 +1524,26 @@ Future<bool> _makeSongOffline(dynamic song) async {
     if (isSongAlreadyOffline(ytid)) {
       final existingPath = FilePaths.getAudioPath(ytid);
       if (await File(existingPath).exists()) {
+        // Fehlendes Thumbnail nachladen (aeltere Downloads).
+        final artworkPath = FilePaths.getArtworkPath(ytid);
+        if (!await File(artworkPath).exists()) {
+          final songMap = Map<String, dynamic>.from(song as Map);
+          final saved = await _downloadArtworkWithFallbacks(
+            songMap,
+            ytid,
+            artworkPath,
+          );
+          if (saved != null) {
+            final updated = List.from(userOfflineSongs.value);
+            final idx = updated.indexWhere((e) => e['ytid'] == ytid);
+            if (idx != -1) {
+              updated[idx] = {...updated[idx], 'artworkPath': saved};
+              userOfflineSongs.value = updated;
+              unawaited(addOrUpdateData<List>(
+                'userNoBackup', 'offlineSongs', updated));
+            }
+          }
+        }
         unawaited(cacheSponsorBlockSegments(ytid));
         return true;
       }
@@ -1572,27 +1592,14 @@ Future<bool> _makeSongOffline(dynamic song) async {
       return false;
     }
 
-    try {
-      if (offlineSong['highResImage'] != null &&
-          offlineSong['highResImage'].toString().isNotEmpty) {
-        final _artworkFile = await _downloadAndSaveArtworkFile(
-          offlineSong['highResImage'],
-          artworkPath,
-        );
-
-        if (_artworkFile != null && await _artworkFile.exists()) {
-          offlineSong['artworkPath'] = artworkPath;
-        } else {
-          logger.log(
-            'Artwork download failed or file does not exist for $ytid',
-          );
-          offlineSong['artworkPath'] = null;
-        }
-      }
-    } catch (e, stackTrace) {
-      logger.log('Error downloading artwork', error: e, stackTrace: stackTrace);
-      offlineSong['artworkPath'] = null;
-    }
+    // Thumbnail immer mit herunterladen (v5.5): Fallback-Kette
+    // highRes -> lowRes -> image/thumbnail -> YouTube-Thumbnail,
+    // damit das Cover auch offline sichtbar ist.
+    offlineSong['artworkPath'] = await _downloadArtworkWithFallbacks(
+      offlineSong,
+      ytid,
+      artworkPath,
+    );
 
     offlineSong['audioPath'] = audioFile.path;
     offlineSong['audioBitrateKbps'] = audioBitrateKbps;
@@ -1634,6 +1641,33 @@ Future<bool> _makeSongOffline(dynamic song) async {
     logger.log('Error making song offline', error: e, stackTrace: stackTrace);
     return false;
   }
+}
+
+
+Future<String?> _downloadArtworkWithFallbacks(
+  Map<String, dynamic> song,
+  String ytid,
+  String artworkPath,
+) async {
+  final candidates = <String>{
+    for (final key in ['highResImage', 'lowResImage', 'image', 'thumbnail'])
+      if (song[key]?.toString().trim().isNotEmpty ?? false)
+        song[key].toString().trim(),
+    'https://i.ytimg.com/vi/$ytid/maxresdefault.jpg',
+    'https://i.ytimg.com/vi/$ytid/hqdefault.jpg',
+  };
+  for (final url in candidates) {
+    if (!url.startsWith('http')) continue;
+    try {
+      final file = await _downloadAndSaveArtworkFile(url, artworkPath);
+      if (file != null && await file.exists() && await file.length() > 0) {
+        return artworkPath;
+      }
+    } catch (e) {
+      logger.log('Artwork download failed for $ytid ($url)', error: e);
+    }
+  }
+  return null;
 }
 
 Future<void> _deleteFileIfExists(File file, String errorDescription) async {
