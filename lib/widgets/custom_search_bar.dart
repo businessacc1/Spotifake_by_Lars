@@ -76,8 +76,8 @@ class CustomSearchBar extends StatelessWidget {
           focusNode.unfocus();
         },
         trailing: [
-          ListenableBuilder(
-            listenable: Listenable.merge([controller, loadingProgressNotifier]),
+          AnimatedBuilder(
+            animation: Listenable.merge([controller, loadingProgressNotifier]),
             builder: (context, _) {
               final isLoading = loadingProgressNotifier?.value ?? false;
               final hasText = controller.text.isNotEmpty;

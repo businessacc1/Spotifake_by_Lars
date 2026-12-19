@@ -2755,6 +2755,15 @@ class MusifyAudioHandler extends BaseAudioHandler {
         await player.dispose();
       } catch (_) {}
     }
+    // Completion may have been suppressed while the crossfade was
+    // active; hand it back so playback does not stick at the end.
+    if (wasActive &&
+        audioPlayer.processingState == ProcessingState.completed &&
+        _queuePlayWhenReady &&
+        !sleepTimerExpired &&
+        _currentLoadingIndex == -1) {
+      await _handleSongCompletion();
+    }
   }
 
   /// Starts a crossfade to the next song if enabled and the current
@@ -2828,7 +2837,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     // crossfade must hand the transition back to completion
     // handling instead of leaving playback stuck at the end.
     Future<void> failCrossfade() async {
-      await failCrossfade();
+      await _cancelCrossfade(generation: generation);
       if (audioPlayer.processingState == ProcessingState.completed &&
           _queuePlayWhenReady &&
           !sleepTimerExpired &&
@@ -3438,7 +3447,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
       listeningStatsService.recordListeningSessionProgress(
         wasPlaying: audioPlayer.playing,
       );
-      await audioPlayer.seek(position);
+      final dur = audioPlayer.duration;
+      final clamped = position < Duration.zero
+          ? Duration.zero
+          : (dur != null && position > dur ? dur : position);
+      await audioPlayer.seek(clamped);
       _scheduleResumeSave();
       unawaited(listeningStatsService.flush());
     } catch (e, stackTrace) {
@@ -4242,7 +4255,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           playWhenReady: playWhenReady,
         );
       } else if (_historyList.isNotEmpty) {
-        final lastSong = cloneMap(_historyList.removeLast());
+        final lastSong = cloneMap(_historyList.removeAt(0));
         _queueList.insert(0, lastSong);
         _currentQueueIndex = 0;
         _currentLoadingIndex = -1;

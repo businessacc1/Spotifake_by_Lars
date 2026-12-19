@@ -96,7 +96,7 @@ class _HomePageState extends State<HomePage> {
       color: colorScheme.onSurface,
     );
     final sPainter = TextPainter(
-      text: const TextSpan(text: 'S', style: titleStyle),
+      text: TextSpan(text: 'S', style: titleStyle),
       textDirection: Directionality.of(context),
       textScaler: MediaQuery.textScalerOf(context),
     )..layout();
