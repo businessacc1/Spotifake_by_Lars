@@ -2820,6 +2820,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         nextSong,
         playback.songUrl,
         playback.isOffline,
+        headers: playback.headers,
       );
       if (!_isCrossfadeCurrent(generation, player)) return;
       if (source == null) {
@@ -3511,6 +3512,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         songData,
         playback.songUrl,
         playback.isOffline,
+        headers: playback.headers,
       );
 
       // Check again after building the audio source (SponsorBlock fetch can also be slow).
@@ -3564,9 +3566,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
       return null;
     }
 
-    final songUrl = await _getPlaybackUrl(songData, isOffline);
+    final resolved = await _getPlaybackUrl(songData, isOffline);
 
-    if (songUrl == null || songUrl.isEmpty) {
+    if (resolved == null || resolved.url.isEmpty) {
       if (!isOffline) {
         logger.log('Failed to get song URL for ${songData['ytid']}');
         return null;
@@ -3592,32 +3594,42 @@ class MusifyAudioHandler extends BaseAudioHandler {
         'Offline file missing for ${songData['ytid']}, switching to online',
       );
 
-      final onlineUrl = await _fetchStreamUrlWithTimeout(
+      final online = await _fetchStreamUrlWithTimeout(
         songData['ytid'].toString(),
         songData['isLive'] ?? false,
       );
 
-      if (onlineUrl == null || onlineUrl.isEmpty) {
+      if (online == null || online.url.isEmpty) {
         logger.log('Failed to get song URL for ${songData['ytid']}');
         return null;
       }
 
-      return _PlaybackSource(songUrl: onlineUrl, isOffline: false);
+      return _PlaybackSource(
+        songUrl: online.url,
+        isOffline: false,
+        headers: online.headers,
+      );
     }
 
-    return _PlaybackSource(songUrl: songUrl, isOffline: isOffline);
+    return _PlaybackSource(
+      songUrl: resolved.url,
+      isOffline: isOffline,
+      headers: resolved.headers,
+    );
   }
 
   /// Stream-URL mit hartem Timeout: ohne ihn kann ein Manifest-Fetch
   /// bei Netzwechsel/Doze minutenlang haengen und die Transition
   /// (inkl. _currentLoadingIndex) blockieren. Der underlying Fetch
   /// laeuft weiter und fuellt ggf. noch den Cache fuer den Retry.
-  Future<String?> _fetchStreamUrlWithTimeout(
+  Future<ResolvedSongStream?> _fetchStreamUrlWithTimeout(
     String songId,
     bool isLive,
   ) async {
     try {
-      return await fetchSongStreamUrl(songId, isLive).timeout(
+      // Deduped in common_services: a retry after this timeout joins
+      // the same fetch instead of minting a second URL/client pair.
+      return await fetchResolvedSongStream(songId, isLive).timeout(
         _streamUrlFetchTimeout,
       );
     } on TimeoutException {
@@ -3626,9 +3638,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
   }
 
-  Future<String?> _getPlaybackUrl(Map song, bool isOffline) async {
+  Future<ResolvedSongStream?> _getPlaybackUrl(Map song, bool isOffline) async {
     if (isOffline) {
-      return _getOfflineSongUrl(song);
+      final offlineUrl = await _getOfflineSongUrl(song);
+      if (offlineUrl == null) return null;
+      return ResolvedSongStream(url: offlineUrl, headers: const {});
     }
 
     return _fetchStreamUrlWithTimeout(
@@ -3880,21 +3894,26 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
     if (_isStaleTransition(transitionId)) return false;
 
-    final freshUrl = await _fetchStreamUrlWithTimeout(
+    final fresh = await _fetchStreamUrlWithTimeout(
       songId,
       song['isLive'] ?? false,
     );
-    if (freshUrl == null || freshUrl.isEmpty) return false;
+    if (fresh == null || fresh.url.isEmpty) return false;
     if (_isStaleTransition(transitionId)) return false;
 
-    final freshSource = await buildAudioSource(song, freshUrl, false);
+    final freshSource = await buildAudioSource(
+      song,
+      fresh.url,
+      false,
+      headers: fresh.headers,
+    );
     if (freshSource == null) return false;
     if (_isStaleTransition(transitionId)) return false;
 
     return _setAudioSourceAndPlay(
       song,
       freshSource,
-      freshUrl,
+      fresh.url,
       false,
       mediaId: mediaId,
       allowOnlineRetry: false,
@@ -3944,8 +3963,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
   Future<AudioSource?> buildAudioSource(
     Map song,
     String songUrl,
-    bool isOffline,
-  ) async {
+    bool isOffline, {
+    Map<String, String>? headers,
+  }) async {
     try {
       final tag = mapToMediaItem(song);
 
@@ -3967,8 +3987,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
           song['isLive'] != true && uri.host.endsWith('googlevideo.com');
       final audioSource = AudioSource.uri(
         uri,
+        // Header snapshot resolved with this exact URL; the by-id
+        // lookup is only a fallback for callers without a snapshot.
         headers: needsClientHeaders
-            ? streamPlaybackHeaders(song['ytid']?.toString())
+            ? (headers ?? streamPlaybackHeaders(song['ytid']?.toString()))
             : null,
         tag: tag,
       );
@@ -4469,8 +4491,13 @@ class MusifyAudioHandler extends BaseAudioHandler {
 }
 
 class _PlaybackSource {
-  const _PlaybackSource({required this.songUrl, required this.isOffline});
+  const _PlaybackSource({
+    required this.songUrl,
+    required this.isOffline,
+    this.headers,
+  });
 
   final String songUrl;
   final bool isOffline;
+  final Map<String, String>? headers;
 }

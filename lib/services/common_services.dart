@@ -140,8 +140,25 @@ const Duration _cacheValidationDuration = Duration(hours: 1);
 const Duration _urlValidationTimeout = Duration(seconds: 3);
 const Duration _urlExpiryMargin = Duration(minutes: 1);
 
+/// A playable stream URL together with the playback headers of the
+/// client that minted it. The pair is a snapshot: resolving headers
+/// later by song id races with concurrent fetches for the same song
+/// (preload vs. play vs. retry) and can pair a URL with the wrong
+/// client's User-Agent, which googlevideo.com answers with 403.
+class ResolvedSongStream {
+  const ResolvedSongStream({
+    required this.url,
+    required this.headers,
+    this.clientName,
+  });
+
+  final String url;
+  final Map<String, String> headers;
+  final String? clientName;
+}
+
 /// Fetches a stream manifest for a song, honoring proxy settings.
-Future<StreamManifest?> _fetchStreamManifest(String songId) async {
+Future<StreamManifestResult?> _fetchStreamManifest(String songId) async {
   if (useProxy.value) {
     return ProxyManager().getSongManifest(songId).timeout(_manifestTimeout);
   }
@@ -166,8 +183,15 @@ Future<StreamManifest?> _fetchStreamManifest(String songId) async {
   }
 }
 
-/// Returns a cached song URL if present and still valid.
-Future<String?> _getCachedSongUrl(
+Future<void> _deleteCachedSongUrl(String cacheKey) async {
+  await deleteData('cache', cacheKey);
+  await deleteData('cache', '${cacheKey}_date');
+  await deleteData('cache', '${cacheKey}_client');
+}
+
+/// Returns a cached song URL (with its minting client's headers) if
+/// present and still valid.
+Future<ResolvedSongStream?> _getCachedSongUrl(
   String songId,
   String cacheKey,
   Duration cacheDuration,
@@ -183,8 +207,7 @@ Future<String?> _getCachedSongUrl(
   }
 
   if (_isUrlExpired(cachedUrl)) {
-    await deleteData('cache', cacheKey);
-    await deleteData('cache', '${cacheKey}_date');
+    await _deleteCachedSongUrl(cacheKey);
     return null;
   }
 
@@ -193,27 +216,27 @@ Future<String?> _getCachedSongUrl(
   final now = DateTime.now();
   final isOld =
       cacheDate != null && now.difference(cacheDate) > _cacheValidationDuration;
+  final clientName = cacheBox.get('${cacheKey}_client')?.toString();
+  final resolved = ResolvedSongStream(
+    url: cachedUrl,
+    headers: headersForStreamClient(streamClientByName(clientName)),
+    clientName: clientName,
+  );
 
   if (!isOld) {
-    restoreStreamClient(
-      songId,
-      cacheBox.get('${cacheKey}_client')?.toString(),
-    );
-    return cachedUrl;
+    return resolved;
   }
 
-  restoreStreamClient(songId, cacheBox.get('${cacheKey}_client')?.toString());
-  final validation = await _validateCachedUrl(songId, cachedUrl);
+  final validation = await _validateCachedUrl(cachedUrl, resolved.headers);
   if (validation != false) {
     // true = gueltig, null = Netzfehler bei der Pruefung: Cache
     // behalten statt ihn bei WLAN-Ausfall zu loeschen und danach
     // auch noch am Manifest-Fetch zu scheitern. Ist die URL wirklich
     // tot, greift der Fresh-URL-Retry beim Abspielen.
-    return cachedUrl;
+    return resolved;
   }
 
-  await deleteData('cache', cacheKey);
-  await deleteData('cache', '${cacheKey}_date');
+  await _deleteCachedSongUrl(cacheKey);
   return null;
 }
 
@@ -232,10 +255,13 @@ bool _isUrlExpired(String url) {
 /// Checks if a cached URL still responds successfully.
 /// Returns null when the check itself failed (no network), so the
 /// caller can keep the cached URL instead of discarding it.
-Future<bool?> _validateCachedUrl(String songId, String cachedUrl) async {
+Future<bool?> _validateCachedUrl(
+  String cachedUrl,
+  Map<String, String> headers,
+) async {
   try {
     final response = await http
-        .head(Uri.parse(cachedUrl), headers: streamPlaybackHeaders(songId))
+        .head(Uri.parse(cachedUrl), headers: headers)
         .timeout(_urlValidationTimeout);
     return response.statusCode >= 200 && response.statusCode < 300;
   } catch (_) {
@@ -1122,144 +1148,276 @@ Future<List<Map<String, dynamic>>> getSimilarSongs(
 /// In-memory cache of the audio stream picked for a song at the current
 /// quality setting. The Hive cache only keeps the URL, so without this every
 /// caller that needs the stream itself (bitrate, codec) would fetch the
-/// manifest again right after playback already resolved it.
-final Map<String, ({AudioOnlyStreamInfo stream, DateTime resolvedAt})>
+/// manifest again right after playback already resolved it. The minting
+/// client's name is cached alongside, for matching playback headers.
+final Map<
+  String,
+  ({AudioOnlyStreamInfo stream, DateTime resolvedAt, String? clientName})
+>
 _selectedAudioStreams = {};
 
 const _maxSelectedAudioStreams = 50;
 
-String _selectedAudioStreamKey(String songId) =>
-    '${songId}_${audioQualitySetting.value}';
+String _selectedAudioStreamKey(String songId, String quality) =>
+    '$songId|$quality';
 
-/// Returns the stream resolved earlier for a song, unless it is old enough
-/// that its URL may have expired.
-AudioOnlyStreamInfo? _getSelectedAudioStream(String songId) {
-  final key = _selectedAudioStreamKey(songId);
+// Stream-fetch deduplication: preload, play, crossfade and retries
+// regularly ask for the same song at the same time. Without dedup
+// each minted its own URL/client and the last registration won,
+// pairing earlier URLs with the wrong headers (403) and hammering
+// the manifest endpoints.
+final Map<String, Future<ResolvedSongStream?>>
+_inFlightSongStreamFetches = {};
+final Map<
+  String,
+  Future<({AudioOnlyStreamInfo stream, String? clientName})?>
+>
+_inFlightBestStreamFetches = {};
+
+// Bumped by invalidateSongStreamCache: a fetch that started before
+// invalidation must not re-cache the dead URL/client afterwards.
+final Map<String, int> _streamFetchGenerations = {};
+
+int _streamFetchGeneration(String songId) =>
+    _streamFetchGenerations[songId] ?? 0;
+
+/// Returns the stream resolved earlier for a song, unless it is old
+/// enough that its URL may have expired.
+({AudioOnlyStreamInfo stream, String? clientName})? _getSelectedAudioStream(
+  String songId,
+  String quality,
+) {
+  final key = _selectedAudioStreamKey(songId, quality);
   final entry = _selectedAudioStreams[key];
   if (entry == null) return null;
 
-  if (DateTime.now().difference(entry.resolvedAt) > _cacheValidationDuration) {
+  if (DateTime.now().difference(entry.resolvedAt) >
+          _cacheValidationDuration ||
+      _isUrlExpired(entry.stream.url.toString())) {
     _selectedAudioStreams.remove(key);
     return null;
   }
 
-  return entry.stream;
+  return (stream: entry.stream, clientName: entry.clientName);
 }
 
-void _cacheSelectedAudioStream(String songId, AudioOnlyStreamInfo stream) {
+void _cacheSelectedAudioStream(
+  String songId,
+  String quality,
+  AudioOnlyStreamInfo stream,
+  String? clientName,
+) {
+  // Never cache an already-expired URL: it would be handed out (and
+  // written to the Hive cache with a fresh date) until the age cap.
+  if (_isUrlExpired(stream.url.toString())) return;
   if (_selectedAudioStreams.length >= _maxSelectedAudioStreams) {
     _selectedAudioStreams.remove(_selectedAudioStreams.keys.first);
   }
 
-  _selectedAudioStreams[_selectedAudioStreamKey(songId)] = (
+  _selectedAudioStreams[_selectedAudioStreamKey(songId, quality)] = (
     stream: stream,
     resolvedAt: DateTime.now(),
+    clientName: clientName,
   );
 }
 
-/// Drops both cached forms of a song's stream, so the next request resolves
-/// it again. Used when a cached URL turns out to be dead.
+/// Drops both cached forms of a song's stream, so the next request
+/// resolves it again. Used when a cached URL turns out to be dead.
+/// In-flight fetches are detached (the next request starts a fresh
+/// one) and barred from re-caching their result via the generation.
 Future<void> invalidateSongStreamCache(String songId) async {
-  _selectedAudioStreams.remove(_selectedAudioStreamKey(songId));
+  _streamFetchGenerations[songId] = _streamFetchGeneration(songId) + 1;
+  _selectedAudioStreams.removeWhere(
+    (key, _) => key.startsWith('$songId|'),
+  );
+  _inFlightSongStreamFetches.removeWhere(
+    (key, _) => key.startsWith('$songId|'),
+  );
+  _inFlightBestStreamFetches.removeWhere(
+    (key, _) => key.startsWith('$songId|'),
+  );
   final cacheKey = 'song_${songId}_${audioQualitySetting.value}_url';
-  await deleteData('cache', cacheKey);
-  await deleteData('cache', '${cacheKey}_date');
-  await deleteData('cache', '${cacheKey}_client');
+  await _deleteCachedSongUrl(cacheKey);
+}
+
+/// Fetches the best available audio stream for a song, with the name
+/// of the client that minted its URL. Concurrent calls for the same
+/// song/quality share one manifest fetch.
+Future<({AudioOnlyStreamInfo stream, String? clientName})?>
+_fetchBestAudioStreamResolved(String songId) {
+  final quality = audioQualitySetting.value;
+  final key = '$songId|$quality';
+  final inFlight = _inFlightBestStreamFetches[key];
+  if (inFlight != null) return inFlight;
+
+  final generation = _streamFetchGeneration(songId);
+  final future = () async {
+    try {
+      final cachedStream = _getSelectedAudioStream(songId, quality);
+      if (cachedStream != null) return cachedStream;
+
+      final result = await _fetchStreamManifest(songId);
+      final audioStream = result?.manifest.audioOnly;
+      if (result == null || audioStream == null || audioStream.isEmpty) {
+        logger.log('fetchBestAudioStream: no audio streams for $songId');
+        return null;
+      }
+
+      final selectedStream = selectAudioOnlyStreamForQuality(audioStream);
+      if (selectedStream == null) {
+        logger.log(
+          'fetchBestAudioStream: no compatible audio streams for $songId',
+        );
+        return null;
+      }
+
+      final clientName = streamClientNameOf(result.client);
+      if (generation == _streamFetchGeneration(songId)) {
+        _cacheSelectedAudioStream(songId, quality, selectedStream, clientName);
+        registerStreamClient(songId, result.client);
+      }
+      return (stream: selectedStream, clientName: clientName);
+    } on TimeoutException catch (_) {
+      logger.log('fetchBestAudioStream request timed out for $songId');
+      return null;
+    } catch (e, stackTrace) {
+      logger.log(
+        'Error while fetching best audio stream',
+        error: e,
+        stackTrace: stackTrace,
+      );
+      return null;
+    }
+  }();
+  _inFlightBestStreamFetches[key] = future;
+  unawaited(
+    future.whenComplete(() {
+      if (identical(_inFlightBestStreamFetches[key], future)) {
+        _inFlightBestStreamFetches.remove(key);
+      }
+    }),
+  );
+  return future;
 }
 
 /// Fetches the best available audio stream for a song.
 Future<AudioOnlyStreamInfo?> fetchBestAudioStream(String? songId) async {
-  try {
-    if (songId == null || songId.isEmpty || isLocalSongId(songId)) {
+  if (songId == null || songId.isEmpty || isLocalSongId(songId)) {
+    return null;
+  }
+  final resolved = await _fetchBestAudioStreamResolved(songId);
+  return resolved?.stream;
+}
+
+/// Resolves a playable stream URL plus its matching playback
+/// headers (cached when possible). Concurrent calls for the same
+/// song/quality/live flag share one fetch.
+Future<ResolvedSongStream?> fetchResolvedSongStream(
+  String songId,
+  bool isLive,
+) {
+  if (isLocalSongId(songId) || songId.isEmpty) {
+    if (songId.isEmpty) logger.log('fetchSongStreamUrl: songId is empty');
+    return Future.value(null);
+  }
+  final quality = audioQualitySetting.value;
+  final key = '$songId|$quality|${isLive ? 'live' : 'vod'}';
+  final inFlight = _inFlightSongStreamFetches[key];
+  if (inFlight != null) return inFlight;
+
+  final generation = _streamFetchGeneration(songId);
+  final future = () async {
+    try {
+      if (isLive) {
+        final streamInfo = await ytClient.videos.streamsClient
+            .getHttpLiveStreamUrl(VideoId(songId))
+            .timeout(const Duration(seconds: 15));
+        return ResolvedSongStream(url: streamInfo, headers: const {});
+      }
+
+      const cacheDuration = Duration(hours: 3);
+      final cacheKey = 'song_${songId}_${quality}_url';
+
+      // Try to get from cache (URL + minting client as one snapshot).
+      final cached = await _getCachedSongUrl(songId, cacheKey, cacheDuration);
+      if (cached != null) {
+        if (generation == _streamFetchGeneration(songId)) {
+          registerStreamClientByName(songId, cached.clientName);
+        }
+        return cached;
+      }
+
+      // Get fresh URL, reusing the stream already resolved for this song.
+      final selected = await _fetchBestAudioStreamResolved(songId);
+      if (selected == null) {
+        logger.log('fetchSongStreamUrl: no audio streams for $songId');
+        return null;
+      }
+
+      final url = selected.stream.url.toString();
+      if (_isUrlExpired(url)) {
+        // Minted already expired (stale manifest): do not hand it
+        // out and above all do not re-cache it with a fresh date.
+        logger.log('fetchSongStreamUrl: expired stream URL for $songId');
+        _selectedAudioStreams.remove(
+          _selectedAudioStreamKey(songId, quality),
+        );
+        return null;
+      }
+
+      final resolved = ResolvedSongStream(
+        url: url,
+        headers: headersForStreamClient(
+          streamClientByName(selected.clientName),
+        ),
+        clientName: selected.clientName,
+      );
+
+      if (generation == _streamFetchGeneration(songId)) {
+        registerStreamClientByName(songId, selected.clientName);
+        // Awaited, client first: an unawaited write could land after
+        // a later invalidation and resurrect the dead URL, and a URL
+        // without its client would pair with default headers.
+        if (selected.clientName != null) {
+          await addOrUpdateData<String>(
+            'cache',
+            '${cacheKey}_client',
+            selected.clientName!,
+          );
+        }
+        if (generation == _streamFetchGeneration(songId)) {
+          await addOrUpdateData<String>('cache', cacheKey, url);
+        }
+      }
+
+      return resolved;
+    } on TimeoutException catch (_) {
+      logger.log('fetchSongStreamUrl request timed out for $songId');
       return null;
-    }
-
-    final cachedStream = _getSelectedAudioStream(songId);
-    if (cachedStream != null) return cachedStream;
-
-    final manifest = await _fetchStreamManifest(songId);
-    final audioStream = manifest?.audioOnly;
-    if (audioStream == null || audioStream.isEmpty) {
-      logger.log('fetchBestAudioStream: no audio streams for $songId');
-      return null;
-    }
-
-    final selectedStream = selectAudioOnlyStreamForQuality(audioStream);
-    if (selectedStream == null) {
+    } catch (e, stackTrace) {
       logger.log(
-        'fetchBestAudioStream: no compatible audio streams for $songId',
+        'Error in fetchSongStreamUrl for $songId:',
+        error: e,
+        stackTrace: stackTrace,
       );
       return null;
     }
-
-    _cacheSelectedAudioStream(songId, selectedStream);
-    return selectedStream;
-  } on TimeoutException catch (_) {
-    logger.log('fetchBestAudioStream request timed out for $songId');
-    return null;
-  } catch (e, stackTrace) {
-    logger.log(
-      'Error while fetching best audio stream',
-      error: e,
-      stackTrace: stackTrace,
-    );
-    return null;
-  }
+  }();
+  _inFlightSongStreamFetches[key] = future;
+  unawaited(
+    future.whenComplete(() {
+      if (identical(_inFlightSongStreamFetches[key], future)) {
+        _inFlightSongStreamFetches.remove(key);
+      }
+    }),
+  );
+  return future;
 }
 
 /// Resolves a playable stream URL for a song (cached when possible).
 Future<String?> fetchSongStreamUrl(String songId, bool isLive) async {
-  if (isLocalSongId(songId)) return null;
-  try {
-    if (songId.isEmpty) {
-      logger.log('fetchSongStreamUrl: songId is empty');
-      return null;
-    }
-    if (isLive) {
-      final streamInfo = await ytClient.videos.streamsClient
-          .getHttpLiveStreamUrl(VideoId(songId))
-          .timeout(const Duration(seconds: 15));
-      return streamInfo;
-    }
-
-    const _cacheDuration = Duration(hours: 3);
-    final cacheKey = 'song_${songId}_${audioQualitySetting.value}_url';
-
-    // Try to get from cache
-    final cachedUrl = await _getCachedSongUrl(songId, cacheKey, _cacheDuration);
-    if (cachedUrl != null) {
-      return cachedUrl;
-    }
-
-    // Get fresh URL, reusing the stream already resolved for this song.
-    final selectedStream = await fetchBestAudioStream(songId);
-    if (selectedStream == null) {
-      logger.log('fetchSongStreamUrl: no audio streams for $songId');
-      return null;
-    }
-
-    final url = selectedStream.url.toString();
-
-    unawaited(addOrUpdateData<String>('cache', cacheKey, url));
-    final clientName = streamClientName(songId);
-    if (clientName != null) {
-      unawaited(
-        addOrUpdateData<String>('cache', '${cacheKey}_client', clientName),
-      );
-    }
-
-    return url;
-  } on TimeoutException catch (_) {
-    logger.log('fetchSongStreamUrl request timed out for $songId');
-    return null;
-  } catch (e, stackTrace) {
-    logger.log(
-      'Error in fetchSongStreamUrl for $songId:',
-      error: e,
-      stackTrace: stackTrace,
-    );
-    return null;
-  }
+  final resolved = await fetchResolvedSongStream(songId, isLive);
+  return resolved?.url;
 }
 
 Future<Map<String, dynamic>> getSongDetails(
