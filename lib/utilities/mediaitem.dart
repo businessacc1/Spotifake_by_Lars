@@ -24,6 +24,7 @@ import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:musify/services/common_services.dart';
 import 'package:musify/services/local_files_service.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/utilities/media_duration.dart';
 
 Map mediaItemToMap(MediaItem mediaItem) {
@@ -32,8 +33,13 @@ Map mediaItemToMap(MediaItem mediaItem) {
     'id': mediaItem.id,
     'ytid': extras?['ytid'],
     'album': mediaItem.album.toString(),
-    'artist': mediaItem.artist.toString(),
-    'title': mediaItem.title,
+    // Back to a stored song map: keep the original name, the display
+    // layer (and mapToMediaItem) re-applies the user-chosen name.
+    'artist': originalSongArtist(
+      extras?['ytid'],
+      mediaItem.artist?.toString() ?? '',
+    ),
+    'title': originalSongTitle(extras?['ytid'], mediaItem.title),
     'artistId': extras?['artistId'],
     'videoAuthor': extras?['videoAuthor'],
     'highResImage': extras?['highResImage'] ?? mediaItem.artUri?.toString(),
@@ -62,8 +68,14 @@ MediaItem mapToMediaItem(Map song) {
 
   return MediaItem(
     id: (song['id'] ?? song['ytid'] ?? '').toString(),
-    artist: song['artist'].toString().trim(),
-    title: song['title'].toString(),
+    // Notification, lock screen, desktop controls and the home widget
+    // all render the MediaItem: it must carry the user-chosen name,
+    // not whatever (possibly original) name the song map stored.
+    artist: displaySongArtist(
+      ytid,
+      (song['artist']?.toString() ?? '').trim(),
+    ),
+    title: displaySongTitle(ytid, song['title']?.toString() ?? ''),
     artUri: artUri,
     duration: readMediaDuration(song['duration']),
     extras: {

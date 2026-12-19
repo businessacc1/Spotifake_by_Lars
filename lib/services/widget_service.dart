@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:http/http.dart' as http;
 import 'package:musify/services/audio_service.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// Abschnitt A7: Homescreen-Widget.
@@ -28,6 +29,8 @@ class WidgetService {
   StreamSubscription<PlaybackState>? _stateSub;
   StreamSubscription<Uri?>? _clickSub;
   bool _initialized = false;
+  bool _updateInFlight = false;
+  bool _updateQueued = false;
 
   Future<void> init(MusifyAudioHandler handler) async {
     if (_initialized) return;
@@ -40,6 +43,9 @@ class WidgetService {
 
     _mediaSub = handler.mediaItem.listen((_) => unawaited(_update()));
     _stateSub = handler.playbackState.listen((_) => unawaited(_update()));
+    // Renaming/restoring the playing song must reach the widget even
+    // if no new MediaItem is emitted for it.
+    songNameOverrides.addListener(_onSongNameOverridesChanged);
     _clickSub = HomeWidget.widgetClicked.listen(_handleClick);
 
     // Falls die App direkt ueber einen Widget-Klick gestartet wurde.
@@ -51,10 +57,18 @@ class WidgetService {
     await _update();
   }
 
+  void _onSongNameOverridesChanged() => unawaited(_update());
+
   Future<void> dispose() async {
+    songNameOverrides.removeListener(_onSongNameOverridesChanged);
     await _mediaSub?.cancel();
     await _stateSub?.cancel();
     await _clickSub?.cancel();
+    _mediaSub = null;
+    _stateSub = null;
+    _clickSub = null;
+    _handler = null;
+    _initialized = false;
   }
 
   Future<void> _handleClick(Uri? uri) async {
@@ -81,14 +95,40 @@ class WidgetService {
   }
 
   Future<void> _update() async {
+    // playbackState fires constantly during playback; coalesce bursts
+    // into one trailing update instead of overlapping widget writes
+    // (and artwork downloads) racing each other.
+    if (_updateInFlight) {
+      _updateQueued = true;
+      return;
+    }
+    _updateInFlight = true;
+    try {
+      do {
+        _updateQueued = false;
+        await _writeWidgetData();
+      } while (_updateQueued);
+    } finally {
+      _updateInFlight = false;
+    }
+  }
+
+  Future<void> _writeWidgetData() async {
     final handler = _handler;
     if (handler == null) return;
 
     final item = handler.mediaItem.value;
     final playing = handler.playbackState.value.playing;
+    final ytid = item?.extras?['ytid'];
 
-    await HomeWidget.saveWidgetData('title', item?.title ?? 'Musify');
-    await HomeWidget.saveWidgetData('artist', item?.artist ?? '');
+    await HomeWidget.saveWidgetData(
+      'title',
+      item == null ? 'Musify' : displaySongTitle(ytid, item.title),
+    );
+    await HomeWidget.saveWidgetData(
+      'artist',
+      item == null ? '' : displaySongArtist(ytid, item.artist ?? ''),
+    );
     await HomeWidget.saveWidgetData('playing', playing);
     await HomeWidget.saveWidgetData(
       'artworkPath',

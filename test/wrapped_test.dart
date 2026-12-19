@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/utilities/wrapped_utils.dart';
 
 Map<String, dynamic> song(
@@ -23,6 +24,8 @@ Map<String, dynamic> month(
 };
 
 void main() {
+  tearDown(() => songNameOverrides.value = {});
+
   test('builds the yearly Wrapped from Time Machine months', () {
     final summary = buildWrappedSummary({
       '2026-01': month(3000, [
@@ -91,6 +94,26 @@ void main() {
     expect(takeover.repeatLevel, WrappedRepeatLevel.takeover);
     expect(neckAndNeck.repeatLevel, WrappedRepeatLevel.neckAndNeck);
     expect(soloFavorite.repeatLevel, WrappedRepeatLevel.soloFavorite);
+  });
+
+  test('top artists use and group by the renamed artist', () {
+    songNameOverrides.value = {
+      'a': {
+        'title': 'Song a',
+        'artist': 'Beta',
+        'originalTitle': 'Song a',
+        'originalArtist': 'Alpha',
+      },
+    };
+    final summary = buildWrappedSummary({
+      '2026-01': month(3000, [
+        song('a', 'Alpha', plays: 4),
+        song('b', 'Beta', plays: 3),
+      ]),
+    }, 2026);
+
+    expect(summary.topArtists.single.name, 'Beta');
+    expect(summary.topArtists.single.plays, 7);
   });
 
   test('ignores malformed and different-year month entries', () {

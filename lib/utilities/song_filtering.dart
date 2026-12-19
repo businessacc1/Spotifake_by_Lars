@@ -19,13 +19,26 @@
  *     please visit: https://github.com/gokadzev/Musify
  */
 
-List<dynamic> filterSongsByQuery(List<dynamic> songsList, String searchQuery) {
-  if (searchQuery.isEmpty) return songsList;
+import 'package:musify/services/song_name_overrides.dart';
 
-  final q = searchQuery.toLowerCase();
+/// Filters by title/artist. A renamed song matches both its
+/// user-chosen (displayed) name and its original name, whichever the
+/// stored copy carries.
+List<dynamic> filterSongsByQuery(List<dynamic> songsList, String searchQuery) {
+  final q = searchQuery.trim().toLowerCase();
+  if (q.isEmpty) return songsList;
+
   return songsList.where((s) {
-    final title = (s['title'] ?? '').toString().toLowerCase();
-    final artist = (s['artist'] ?? '').toString().toLowerCase();
-    return title.contains(q) || artist.contains(q);
+    if (s is! Map) return false;
+    final ytid = s['ytid'];
+    final storedTitle = (s['title'] ?? '').toString();
+    final storedArtist = (s['artist'] ?? '').toString();
+    final candidates = [
+      displaySongTitle(ytid, storedTitle),
+      originalSongTitle(ytid, storedTitle),
+      displaySongArtist(ytid, storedArtist),
+      originalSongArtist(ytid, storedArtist),
+    ];
+    return candidates.any((name) => name.toLowerCase().contains(q));
   }).toList();
 }

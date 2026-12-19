@@ -83,6 +83,36 @@ String displaySongArtist(Object? ytid, String fallback) {
   return artist.isEmpty ? fallback : artist;
 }
 
+/// Original title of a renamed song, else [fallback]. Lyrics lookup and
+/// listening-stats storage must use this, never the user-chosen name:
+/// providers do not know the chosen name, and stats stored under it
+/// would keep showing it after the name is restored.
+String originalSongTitle(Object? ytid, String fallback) {
+  final title = songNameOverrideFor(ytid)?['originalTitle']?.trim() ?? '';
+  return title.isEmpty ? fallback : title;
+}
+
+/// Original artist of a renamed song, else [fallback].
+String originalSongArtist(Object? ytid, String fallback) {
+  final artist = songNameOverrideFor(ytid)?['originalArtist']?.trim() ?? '';
+  return artist.isEmpty ? fallback : artist;
+}
+
+/// Writes the original name into a song map (in place), if renamed.
+/// Used before a song is stored (stats, downloads) so the persisted
+/// copy stays the original and the display layer applies the override.
+void applyOriginalSongName(Map song) {
+  if (!hasSongNameOverride(song['ytid'])) return;
+  song['title'] = originalSongTitle(
+    song['ytid'],
+    song['title']?.toString() ?? '',
+  );
+  song['artist'] = originalSongArtist(
+    song['ytid'],
+    song['artist']?.toString() ?? '',
+  );
+}
+
 /// Writes the user-chosen name into a song map (in place), if one exists.
 /// Used when a song is stored somewhere new (liked, playlist, offline) so
 /// the persisted copy carries the chosen name, not the original.
@@ -96,6 +126,11 @@ void applySongNameOverride(Map song) {
 }
 
 /// Stores [title]/[artist] as the chosen name for [ytid].
+///
+/// The artist is optional: an empty [artist] keeps the original artist,
+/// so a song can be renamed by title alone (also when the original
+/// artist is unknown/empty). An empty [title] likewise keeps the
+/// original title.
 ///
 /// The original name is taken from an existing override if there is one
 /// (renaming twice must not lose the true original), otherwise from
@@ -112,8 +147,10 @@ Future<void> setSongNameOverride({
   final existing = songNameOverrideFor(ytid);
   final originalTitle = existing?['originalTitle'] ?? currentTitle;
   final originalArtist = existing?['originalArtist'] ?? currentArtist;
+  final chosenTitle = title.trim().isEmpty ? originalTitle : title.trim();
+  final chosenArtist = artist.trim().isEmpty ? originalArtist : artist.trim();
 
-  if (title == originalTitle && artist == originalArtist) {
+  if (chosenTitle == originalTitle && chosenArtist == originalArtist) {
     await removeSongNameOverride(ytid);
     return;
   }
@@ -122,8 +159,8 @@ Future<void> setSongNameOverride({
     songNameOverrides.value,
   );
   updated[ytid] = {
-    'title': title,
-    'artist': artist,
+    'title': chosenTitle,
+    'artist': chosenArtist,
     'originalTitle': originalTitle,
     'originalArtist': originalArtist,
   };

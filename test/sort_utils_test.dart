@@ -1,7 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/utilities/sort_utils.dart';
 
 void main() {
+  tearDown(() => songNameOverrides.value = {});
+
   group('sortSongsByKey', () {
     test('sorts case-insensitively without mutating the input', () {
       final songs = [
@@ -27,6 +30,30 @@ void main() {
       final sorted = sortSongsByKey(songs, 'artist');
 
       expect(sorted.map((s) => s['ytid']), ['2', '1', '3', '4']);
+    });
+
+    test('sorts renamed songs by their displayed name', () {
+      songNameOverrides.value = {
+        '1': {
+          'title': 'Aaa',
+          'artist': 'Zzz',
+          'originalTitle': 'Zebra',
+          'originalArtist': 'Alpha',
+        },
+      };
+      final songs = [
+        {'ytid': '1', 'title': 'Zebra', 'artist': 'Alpha'},
+        {'ytid': '2', 'title': 'Mitte', 'artist': 'Mitte'},
+      ];
+
+      expect(
+        sortSongsByKey(songs, 'title').map((s) => s['ytid']),
+        ['1', '2'],
+      );
+      expect(
+        sortSongsByKey(songs, 'artist').map((s) => s['ytid']),
+        ['2', '1'],
+      );
     });
   });
 

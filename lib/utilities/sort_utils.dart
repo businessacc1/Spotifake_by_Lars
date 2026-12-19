@@ -19,13 +19,24 @@
  *     please visit: https://github.com/gokadzev/Musify
  */
 
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/utilities/media_duration.dart';
 
 /// Returns a new list sorted by [sortKey] (case-insensitive).
 /// Stable: ties keep their input order (List.sort alone is not stable).
+/// Title/artist sort by the user-chosen (displayed) name of a renamed
+/// song, not by the original name a stored copy may still carry.
 List<dynamic> sortSongsByKey(List<dynamic> songs, String sortKey) {
-  String keyOf(dynamic song) =>
-      (song is Map ? song[sortKey] ?? '' : '').toString().toLowerCase();
+  String keyOf(dynamic song) {
+    if (song is! Map) return '';
+    final stored = (song[sortKey] ?? '').toString();
+    final displayed = switch (sortKey) {
+      'title' => displaySongTitle(song['ytid'], stored),
+      'artist' => displaySongArtist(song['ytid'], stored),
+      _ => stored,
+    };
+    return displayed.toLowerCase();
+  }
 
   final indexed =
       [for (var i = 0; i < songs.length; i++) (index: i, key: keyOf(songs[i]))]

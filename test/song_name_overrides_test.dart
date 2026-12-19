@@ -101,4 +101,51 @@ void main() {
     applySongNameOverride(other);
     expect(other['title'], 'Bleibt');
   });
+
+  test('artist is optional: empty keeps the original artist', () async {
+    await setSongNameOverride(
+      ytid: 'abc',
+      title: 'Nur Titel',
+      artist: '  ',
+      currentTitle: 'Original',
+      currentArtist: 'Original Artist',
+    );
+
+    expect(displaySongTitle('abc', 'Original'), 'Nur Titel');
+    expect(displaySongArtist('abc', 'Original Artist'), 'Original Artist');
+    expect(hasSongNameOverride('abc'), isTrue);
+  });
+
+  test('renaming with unknown artist works by title alone', () async {
+    await setSongNameOverride(
+      ytid: 'abc',
+      title: 'Mein Name',
+      artist: '',
+      currentTitle: 'datei.mp3',
+      currentArtist: '',
+    );
+
+    expect(displaySongTitle('abc', 'datei.mp3'), 'Mein Name');
+    expect(displaySongArtist('abc', ''), '');
+  });
+
+  test('original name helpers ignore the chosen name', () async {
+    await setSongNameOverride(
+      ytid: 'abc',
+      title: 'Mein Name',
+      artist: 'Mein Artist',
+      currentTitle: 'Original',
+      currentArtist: 'Original Artist',
+    );
+
+    // Even if the stored copy already carries the chosen name (queue,
+    // propagated lists), lyrics/stats get the original back.
+    expect(originalSongTitle('abc', 'Mein Name'), 'Original');
+    expect(originalSongArtist('abc', 'Mein Artist'), 'Original Artist');
+    final song = {'ytid': 'abc', 'title': 'Mein Name', 'artist': 'Mein Artist'};
+    applyOriginalSongName(song);
+    expect(song['title'], 'Original');
+    expect(song['artist'], 'Original Artist');
+    expect(originalSongTitle('nope', 'Fallback'), 'Fallback');
+  });
 }

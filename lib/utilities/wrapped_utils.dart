@@ -19,6 +19,7 @@
  *     please visit: https://github.com/gokadzev/Musify
  */
 
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/utilities/listening_stats_utils.dart';
 
 const wrappedTopLimit = 5;
@@ -148,7 +149,13 @@ WrappedSummary buildWrappedSummary(
     if (songs.isNotEmpty) topSongByMonth[month] = WrappedSongStat(songs.first);
 
     for (final song in songs) {
-      final artist = song['artist']?.toString().trim() ?? '';
+      // Stats store the original artist; Wrapped shows (and groups by)
+      // the user-chosen name, so renaming merges/splits artists here
+      // exactly as the user sees them everywhere else.
+      final artist = displaySongArtist(
+        song['ytid'],
+        song['artist']?.toString().trim() ?? '',
+      ).trim();
       if (artist.isEmpty) continue;
       artists.putIfAbsent(artist.toLowerCase(), () => WrappedArtistStat(artist))
         ..plays += _readInt(song['playCount'])
