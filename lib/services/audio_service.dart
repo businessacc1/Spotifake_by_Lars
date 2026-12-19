@@ -87,6 +87,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   bool _equalizerDirty = true;
   int _equalizerGeneration = 0;
   Future<bool>? _equalizerInitFuture;
+  AudioSource? _equalizerInitSource;
   DateTime _equalizerRetryNotBefore = DateTime.fromMillisecondsSinceEpoch(0);
 
   // Queue contents and active positions.
@@ -998,30 +999,57 @@ class MusifyAudioHandler extends BaseAudioHandler {
   // loaded and offline) and pushed onto the live effect whenever one
   // is available, at the latest when playback starts.
 
+  /// Pushes the persisted EQ values onto the live effect.
+  ///
+  /// [force] really reapplies, even when already initialized and
+  /// clean: a new source/audio session (song change, stop/start,
+  /// recovery reload) can reset the Android effect behind our back,
+  /// and the previous early return made every force call a no-op
+  /// after the first success.
   Future<bool> _ensureEqualizerConfigured({bool force = false}) async {
     if (_androidEqualizer == null) return false;
-    if (_equalizerInitialized && !_equalizerDirty) return true;
 
-    // Without a loaded source there is no audio session yet; asking
-    // the effect for its parameters would only hang until the timeout.
-    if (audioPlayer.audioSource == null) return false;
+    // Bounded: reapply while a change landed mid-apply or the source
+    // changed under an in-flight configure, but never loop on
+    // failure (the retry gate / next playback start tries again).
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (_equalizerInitialized && !_equalizerDirty && !force) return true;
 
-    final now = DateTime.now();
-    if (!force && now.isBefore(_equalizerRetryNotBefore)) {
-      return false;
+      // Without a loaded source there is no audio session yet; asking
+      // the effect for its parameters would only hang until the timeout.
+      if (audioPlayer.audioSource == null) return false;
+
+      if (!force && DateTime.now().isBefore(_equalizerRetryNotBefore)) {
+        return false;
+      }
+
+      final inFlight = _equalizerInitFuture;
+      if (inFlight != null) {
+        final inFlightSource = _equalizerInitSource;
+        final result = await inFlight;
+        if (!result) return false;
+        final sourceChanged = inFlightSource != audioPlayer.audioSource;
+        if (!_equalizerDirty && !(force && sourceChanged)) return result;
+        // Dirty (change during apply) or force against a newer
+        // source/session than the in-flight configure saw: reapply.
+        force = true;
+        continue;
+      }
+
+      _equalizerInitSource = audioPlayer.audioSource;
+      _equalizerInitFuture = _configureEqualizer();
+      try {
+        final result = await _equalizerInitFuture!;
+        if (!result) return false;
+        if (!_equalizerDirty) return true;
+        // A change landed while applying: push the newest values.
+        force = true;
+      } finally {
+        _equalizerInitFuture = null;
+        _equalizerInitSource = null;
+      }
     }
-
-    final inFlight = _equalizerInitFuture;
-    if (inFlight != null) {
-      return inFlight;
-    }
-
-    _equalizerInitFuture = _configureEqualizer();
-    try {
-      return await _equalizerInitFuture!;
-    } finally {
-      _equalizerInitFuture = null;
-    }
+    return _equalizerInitialized && !_equalizerDirty;
   }
 
   Future<bool> _configureEqualizer() async {
@@ -1221,12 +1249,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
     if (_androidEqualizer == null || audioPlayer.audioSource == null) {
       return;
     }
+    // _ensureEqualizerConfigured(force: true) reapplies and loops
+    // (bounded) while changes land during the apply.
     await _ensureEqualizerConfigured(force: true);
-    if (_equalizerDirty) {
-      // A newer change arrived while the previous values were being
-      // applied; push once more so the live effect matches Hive.
-      await _ensureEqualizerConfigured(force: true);
-    }
   }
 
   bool _hasSignificantPositionChange(
@@ -3315,6 +3340,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _giveUpRetryCycles = 0;
     _interruptedWhilePlaying = false;
     _completionEventPending = false;
+    _equalizerDirty = true;
     _currentLoadingIndex = -1;
     _currentLoadingTransitionId = -1;
     _lastError = null;
