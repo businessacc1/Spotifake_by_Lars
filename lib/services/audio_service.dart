@@ -2788,7 +2788,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
       seconds: crossfadeDurationSeconds.value.clamp(0, 12),
     );
     if (crossfadeDur <= Duration.zero) return;
-    final remaining = duration - audioPlayer.position;
+    final speed = audioPlayer.speed > 0 ? audioPlayer.speed : 1.0;
+    final remaining = Duration(
+      milliseconds: ((duration - audioPlayer.position).inMilliseconds / speed)
+          .round(),
+    );
     // Too late to resolve + overlap cleanly: let completion advance.
     if (remaining > crossfadeDur ||
         remaining <= const Duration(milliseconds: 750)) {
@@ -2814,13 +2818,36 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _crossfadeActive = true;
     _crossfadeFromIndex = _currentQueueIndex;
     _crossfadeTargetIndex = nextIndex;
+    final fromIndex = _currentQueueIndex;
+    final fromYtid = _hasCurrentQueueIndex
+        ? _queueList[fromIndex]['ytid']?.toString()
+        : null;
+    final fromTransition = _songTransitionCounter;
+    // If the main song already completed while resolving (its
+    // completion was suppressed for the crossfade), a failed
+    // crossfade must hand the transition back to completion
+    // handling instead of leaving playback stuck at the end.
+    Future<void> failCrossfade() async {
+      await failCrossfade();
+      if (audioPlayer.processingState == ProcessingState.completed &&
+          _queuePlayWhenReady &&
+          !sleepTimerExpired &&
+          _currentLoadingIndex == -1 &&
+          _currentQueueIndex == fromIndex &&
+          fromTransition == _songTransitionCounter &&
+          fromIndex >= 0 &&
+          fromIndex < _queueList.length &&
+          _queueList[fromIndex]['ytid']?.toString() == fromYtid) {
+        await _handleSongCompletion();
+      }
+    }
     _crossfadeBaseVolume = audioPlayer.volume;
     _crossfadeProgress = 0;
     try {
       final nextSong = _queueList[nextIndex];
       final ytid = nextSong['ytid']?.toString();
       if (ytid == null || ytid.isEmpty) {
-        await _cancelCrossfade(generation: generation);
+        await failCrossfade();
         return;
       }
 
@@ -2837,7 +2864,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
       final playback = await _resolvePlaybackSource(cloneMap(nextSong));
       if (!_isCrossfadeCurrent(generation, player)) return;
       if (playback == null) {
-        await _cancelCrossfade(generation: generation);
+        await failCrossfade();
         return;
       }
 
@@ -2849,7 +2876,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
       );
       if (!_isCrossfadeCurrent(generation, player)) return;
       if (source == null) {
-        await _cancelCrossfade(generation: generation);
+        await failCrossfade();
         return;
       }
 
@@ -2866,7 +2893,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           _currentQueueIndex != _crossfadeFromIndex ||
           nextIndex >= _queueList.length ||
           _queueList[nextIndex]['ytid']?.toString() != ytid) {
-        await _cancelCrossfade(generation: generation);
+        await failCrossfade();
         return;
       }
 
@@ -2877,13 +2904,13 @@ class MusifyAudioHandler extends BaseAudioHandler {
             error: e,
             stackTrace: stackTrace,
           );
-          unawaited(_cancelCrossfade(generation: generation));
+          unawaited(failCrossfade());
         }),
       );
       _runCrossfade(player, nextIndex, generation);
     } catch (e, stackTrace) {
       logger.log('Error starting crossfade', error: e, stackTrace: stackTrace);
-      await _cancelCrossfade(generation: generation);
+      await failCrossfade();
     }
   }
 
@@ -2892,9 +2919,14 @@ class MusifyAudioHandler extends BaseAudioHandler {
       seconds: crossfadeDurationSeconds.value.clamp(0, 12),
     );
     final duration = audioPlayer.duration;
+    final speed = audioPlayer.speed > 0 ? audioPlayer.speed : 1.0;
     final remaining = duration == null
         ? configured
-        : duration - audioPlayer.position;
+        : Duration(
+            milliseconds: ((duration - audioPlayer.position).inMilliseconds /
+                    speed)
+                .round(),
+          );
     // Fade over what is actually left of the current song, so the
     // handover lands at its end instead of seconds after it.
     if (remaining <= const Duration(milliseconds: 750)) {
@@ -2953,6 +2985,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _crossfadeTimer = null;
     if (nextIndex < 0 ||
         nextIndex >= _queueList.length ||
+        nextIndex != _crossfadeTargetIndex ||
         repeatNotifier.value == AudioServiceRepeatMode.one) {
       await _cancelCrossfade(generation: generation);
       return;
@@ -3176,10 +3209,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _cancelErrorRetryTimer();
     _resetPlaybackErrorCaps();
     try {
-      // A song is already loading: only record the intent. Playing
-      // the old source now would blast it briefly before the load
-      // lands; the load completion honours _queuePlayWhenReady.
-      if (_currentLoadingIndex >= 0) return;
+      // A song is already loading (or a crossfade handover is in
+      // flight): only record the intent. Playing the old source now
+      // would blast it briefly before the load lands; the load
+      // completion honours _queuePlayWhenReady.
+      if (_currentLoadingIndex >= 0 || _crossfadeHandingOver) return;
       final playerState = audioPlayer.processingState;
       if (playerState == ProcessingState.completed &&
           audioPlayer.audioSource != null &&
