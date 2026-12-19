@@ -155,7 +155,7 @@ class _BottomNavigationPageState extends State<BottomNavigationPage> {
                     // Schwebende Nav-Pille: horizontal eingeengt, abgerundet,
                     // schwebt mit Abstand ueber dem Ultra-Dark-Hintergrund.
                     ? Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(99),
                           child: BackdropFilter(
@@ -170,23 +170,30 @@ class _BottomNavigationPageState extends State<BottomNavigationPage> {
                                                 isLight: isLight,
                                                 effectiveColorScheme: effectiveColorScheme,
                               ),
-                                              child: NavigationBar(
-                                                selectedIndex: _getCurrentIndex(
-                                                  items,
-                                                  isOfflineMode,
-                                                ),
-                                                labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
-                                                onDestinationSelected: (index) =>
-                                                    _onTabTapped(index, items),
-                                                destinations: items
-                                                    .map(
-                                                      (item) => NavigationDestination(
-                                                        icon: Icon(item.icon),
-                                                        selectedIcon: Icon(item.selectedIcon),
-                                                        label: item.label,
+                                              child: SizedBox(
+                                                height: 64,
+                                                child: Row(
+                                                  children: [
+                                                    for (var i = 0; i < items.length; i++)
+                                                      Expanded(
+                                                        child: Center(
+                                                          child: IconButton(
+                                                            tooltip: items[i].label,
+                                                            onPressed: () => _onTabTapped(i, items),
+                                                            icon: Icon(
+                                                              i == _getCurrentIndex(items, isOfflineMode)
+                                                                  ? items[i].selectedIcon
+                                                                  : items[i].icon,
+                                                              size: 26,
+                                                              color: i == _getCurrentIndex(items, isOfflineMode)
+                                                                  ? accentGreen
+                                                                  : null,
+                                                            ),
+                                                          ),
+                                                        ),
                                                       ),
-                                                    )
-                                                    .toList(),
+                                                  ],
+                                                ),
                                               ),
                             ),
                           ),
