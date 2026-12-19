@@ -21,6 +21,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:musify/main.dart' show logger;
@@ -49,6 +50,25 @@ class ListeningStatsService {
 
   /// Whether listening progress is still waiting to be written.
   bool get hasPendingChanges => _dirty;
+
+  /// Bumped whenever the in-memory stats change, so statistics UI
+  /// (settings section, Wrapped) rebuilds with live data instead of
+  /// showing the snapshot from when it was first built.
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
+  bool _revisionBumpScheduled = false;
+
+  void _bumpRevision() {
+    // Deferred: stats can change while a widget is building (e.g. month
+    // rollover inside a getter), and notifying then would setState
+    // during build. Coalesced so a burst of deltas rebuilds once.
+    if (_revisionBumpScheduled) return;
+    _revisionBumpScheduled = true;
+    scheduleMicrotask(() {
+      _revisionBumpScheduled = false;
+      revision.value++;
+    });
+  }
+
   Duration _listeningTimeRemainder = Duration.zero;
 
   // Playback-session bookkeeping stays here so the audio handler can focus on
@@ -374,6 +394,7 @@ class ListeningStatsService {
     _dirty = false;
     _listeningTimeRemainder = Duration.zero;
     _stats = null;
+    _bumpRevision();
   }
 
   Future<void> clearStats() async {
@@ -386,6 +407,7 @@ class ListeningStatsService {
     );
     cleared['syncResetId'] = SyncSecurity.randomToken(16);
     _stats = cleared;
+    _bumpRevision();
     await deleteData('user', storageKey);
     // Persist the cleared map last so an in-flight checkpoint flush can't
     // resurrect the deleted stats (skipped if a new recording replaced _stats).
@@ -432,6 +454,7 @@ class ListeningStatsService {
 
   void _markDirty() {
     _dirty = true;
+    _bumpRevision();
   }
 
   Future<void> _persist() async {

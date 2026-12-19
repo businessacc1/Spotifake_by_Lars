@@ -25,7 +25,6 @@ import 'package:app_links/app_links.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
@@ -68,7 +67,6 @@ final logger = Logger();
 final appLinks = AppLinks();
 
 bool isFdroidBuild = false;
-bool isUpdateChecked = false;
 
 class Musify extends StatefulWidget {
   const Musify({super.key});
@@ -183,28 +181,15 @@ class _MusifyState extends State<Musify> with WidgetsBindingObserver {
         stackTrace: stackTrace,
       );
     }
-
-    if (!isFdroidBuild) {
-      // Automatic update: check the fork's GitHub releases on startup and
-      // download + install a newer APK automatically (app data is kept).
-      if (!isUpdateChecked &&
-          kReleaseMode &&
-          isAndroidPlatform &&
-          shouldWeCheckUpdates.value == true) {
-        SchedulerBinding.instance.addPostFrameCallback((_) {
-          if (!offlineMode.value) {
-            autoUpdateCheckAndInstall();
-          }
-          isUpdateChecked = true;
-        });
-      }
-    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(LocalSyncService.instance.syncOnResume());
+      // Entsperrt/WLAN wieder da: haengende Wiedergabe (Buffering,
+      // Fehler-Idle) sofort recoveren statt auf Backoff zu warten.
+      audioHandler.recoverPlaybackIfStuck();
     }
     super.didChangeAppLifecycleState(state);
     // Persist listening stats when the app leaves the foreground. This is the
@@ -336,6 +321,10 @@ Future<void> initialisation() async {
           androidNotificationIcon: 'drawable/ic_launcher_foreground',
           androidShowNotificationBadge: true,
           androidStopForegroundOnPause: false,
+          // Notification/Foreground-Service nicht wegwischbar, solange
+          // die Wiedergabe aktiv ist (sonst kann Android den Prozess
+          // bei gesperrtem Handy eher beenden).
+          androidNotificationOngoing: true,
           artDownscaleWidth: 512,
           artDownscaleHeight: 512,
         ),

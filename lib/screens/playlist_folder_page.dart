@@ -100,7 +100,10 @@ class _PlaylistFolderPageState extends State<PlaylistFolderPage> {
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    color: Theme.of(context).colorScheme.surface,
+                    // Deckende Volltonfarbe wie alle Pop-ups.
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    surfaceTintColor: Colors.transparent,
+                    elevation: 8,
                     itemBuilder: (context) => [
                       buildPopupMenuItem<String>(
                         value: 'add',

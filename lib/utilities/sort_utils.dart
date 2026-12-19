@@ -19,6 +19,8 @@
  *     please visit: https://github.com/gokadzev/Musify
  */
 
+import 'package:musify/utilities/media_duration.dart';
+
 /// Returns a new list sorted by [sortKey] (case-insensitive).
 /// Stable: ties keep their input order (List.sort alone is not stable).
 List<dynamic> sortSongsByKey(List<dynamic> songs, String sortKey) {
@@ -34,9 +36,32 @@ List<dynamic> sortSongsByKey(List<dynamic> songs, String sortKey) {
   return [for (final entry in indexed) songs[entry.index]];
 }
 
-/// Returns a new list with the most recently appended songs first.
-List<dynamic> sortSongsNewestFirst(List<dynamic> songs) =>
-    List<dynamic>.of(songs.reversed);
+/// Returns a new list sorted by duration, shortest first.
+///
+/// Reads the song map's `duration` in every format the app stores
+/// (seconds as number/string, `m:ss`, [Duration]) via [readMediaDuration].
+/// Songs without a known duration go last; ties keep their input order.
+List<dynamic> sortSongsByDuration(List<dynamic> songs) {
+  Duration? durationOf(dynamic song) =>
+      readMediaDuration(song is Map ? song['duration'] : null);
+
+  final indexed =
+      [
+        for (var i = 0; i < songs.length; i++)
+          (index: i, duration: durationOf(songs[i])),
+      ]..sort((a, b) {
+        final aDuration = a.duration;
+        final bDuration = b.duration;
+        if (aDuration == null || bDuration == null) {
+          // Unknown durations last, stable among themselves.
+          if (aDuration == bDuration) return a.index.compareTo(b.index);
+          return aDuration == null ? 1 : -1;
+        }
+        final byDuration = aDuration.compareTo(bDuration);
+        return byDuration != 0 ? byDuration : a.index.compareTo(b.index);
+      });
+  return [for (final entry in indexed) songs[entry.index]];
+}
 
 /// Returns a new list ordered by newest [dateKey], preserving ties.
 List<dynamic> sortSongsByDateAdded(

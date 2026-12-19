@@ -27,11 +27,15 @@ import 'package:musify/constants/app_constants.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
 import 'package:musify/services/local_files_service.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/mediaitem.dart';
 import 'package:musify/widgets/confirmation_dialog.dart';
 import 'package:musify/widgets/custom_bar.dart';
+import 'package:musify/widgets/overflow_menu_button.dart';
+import 'package:musify/widgets/popup_menu_item.dart';
+import 'package:musify/widgets/song_rename_menu.dart';
 import 'package:musify/widgets/song_artwork.dart';
 
 /// Lists and plays device-local audio files without copying them.
@@ -133,10 +137,21 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
             padding: commonSingleChildScrollViewPadding.copyWith(bottom: 96),
             itemCount: files.length,
             itemBuilder: (context, i) {
-              final artist = files[i]['artist']?.toString().trim() ?? '';
+              final file = files[i];
+              final ytid = file['ytid']?.toString() ?? '';
+              // Displayed name follows a rename immediately; the stored
+              // entry is renamed too (file/metadata stay untouched).
+              final title = displaySongTitle(
+                ytid,
+                file['title']?.toString() ?? '',
+              );
+              final artist = displaySongArtist(
+                ytid,
+                file['artist']?.toString().trim() ?? '',
+              ).trim();
               return CustomBar(
                 key: ValueKey(files[i]['ytid']),
-                files[i]['title']?.toString() ?? '',
+                title,
                 FluentIcons.music_note_2_24_regular,
                 description: artist.isEmpty ? null : artist,
                 leading: localFileArtworkPath(files[i]) == null
@@ -150,10 +165,33 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                   playlist: {'list': List<Map>.of(files)},
                   songIndex: i,
                 ),
-                trailing: IconButton(
-                  icon: const Icon(FluentIcons.delete_24_regular),
-                  tooltip: l10n.removeLocalFile,
-                  onPressed: () => _confirmRemove(context, files[i]),
+                trailing: OverflowMenuButton<String>(
+                  onSelected: (value) async {
+                    if (value == 'remove_local_file') {
+                      await _confirmRemove(context, file);
+                      return;
+                    }
+                    await handleSongRenameMenuAction(
+                      context: context,
+                      value: value,
+                      ytid: ytid,
+                      title: file['title']?.toString() ?? '',
+                      artist: file['artist']?.toString() ?? '',
+                    );
+                  },
+                  itemBuilder: (context) => [
+                    ...buildSongRenameMenuItems(
+                      context: context,
+                      colorScheme: Theme.of(context).colorScheme,
+                      ytid: ytid,
+                    ),
+                    buildPopupMenuItem<String>(
+                      value: 'remove_local_file',
+                      icon: FluentIcons.delete_24_regular,
+                      label: l10n.removeLocalFile,
+                      colorScheme: Theme.of(context).colorScheme,
+                    ),
+                  ],
                 ),
               );
             },

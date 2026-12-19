@@ -45,7 +45,13 @@ class ConfirmationDialog extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     return Dialog(
-      backgroundColor: Colors.transparent,
+      // Deckende Volltonfarbe auch auf der Dialog-Huelle selbst.
+      backgroundColor: Theme.of(context).brightness == Brightness.light
+          ? colorScheme.surfaceContainerLow
+          : ultraDarkElevated,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth: 400,
@@ -99,7 +105,9 @@ class ConfirmationDialog extends StatelessWidget {
               children: [
                 LiquidGlassContainer(
                   radius: 12,
-                  opacity: 0.06,
+                  // Deckende Volltonfarbe, abgesetzt vom Dialog.
+                  color: colorScheme.surfaceContainerHigh,
+                  opacity: 1.0,
                   padding: EdgeInsets.zero,
                   child: TextButton(
                     onPressed: onCancel,

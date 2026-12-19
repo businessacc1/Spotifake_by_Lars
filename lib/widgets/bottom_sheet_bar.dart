@@ -22,6 +22,7 @@
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musify/theme/app_typography.dart';
+import 'package:musify/theme/liquid_glass.dart';
 
 class BottomSheetBar extends StatelessWidget {
   const BottomSheetBar(
@@ -39,12 +40,12 @@ class BottomSheetBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    // Ausgewaehlt: deckende Volltonfarbe (secondaryContainer ist
+    // im dunklen Scheme durchscheinend), dunkler Text darauf.
     final bgColor = isSelected
-        ? colorScheme.secondaryContainer
+        ? accentGreen
         : colorScheme.surfaceContainerHigh;
-    final fgColor = isSelected
-        ? colorScheme.onSecondaryContainer
-        : colorScheme.onSurface;
+    final fgColor = isSelected ? ultraDark : colorScheme.onSurface;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
@@ -64,12 +65,8 @@ class BottomSheetBar extends StatelessWidget {
                     height: 40,
                     decoration: BoxDecoration(
                       color: isSelected
-                          ? colorScheme.onSecondaryContainer.withValues(
-                              alpha: 0.12,
-                            )
-                          : colorScheme.onSurfaceVariant.withValues(
-                              alpha: 0.08,
-                            ),
+                          ? ultraDark.withValues(alpha: 0.12)
+                          : colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Icon(icon, size: 20, color: fgColor),
@@ -94,7 +91,7 @@ class BottomSheetBar extends StatelessWidget {
                   const SizedBox(width: 8),
                   Icon(
                     FluentIcons.checkmark_circle_24_regular,
-                    color: colorScheme.onSecondaryContainer,
+                    color: fgColor,
                     size: 22,
                   ),
                 ],

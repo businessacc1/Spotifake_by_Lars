@@ -19,26 +19,25 @@
  *     please visit: https://github.com/gokadzev/Musify
  */
 
+import 'dart:math' as math;
+
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musify/constants/app_constants.dart';
 import 'package:musify/theme/app_themes.dart';
 import 'package:musify/extensions/l10n.dart';
-import 'package:musify/main.dart';
-import 'package:musify/screens/wrapped_page.dart';
 import 'package:musify/services/common_services.dart';
 import 'package:musify/services/listening_stats_service.dart';
+import 'package:musify/services/router_service.dart';
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/theme/app_typography.dart';
-import 'package:musify/theme/liquid_glass.dart' hide accentGreen;
 import 'package:musify/utilities/sport_mode.dart';
 import 'package:musify/utilities/app_utils.dart';
-import 'package:musify/utilities/async_loader.dart';
 import 'package:musify/utilities/listening_stats_utils.dart';
+import 'package:musify/utilities/async_loader.dart';
 import 'package:musify/widgets/announcement_box.dart';
-import 'package:musify/widgets/listening_recap_card.dart';
 import 'package:musify/widgets/mini_player_bottom_space.dart';
 import 'package:musify/widgets/playlist_cube.dart';
 import 'package:musify/widgets/recommended_songs_section.dart';
@@ -81,6 +80,23 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final playlistHeight = MediaQuery.sizeOf(context).height * 0.25 / 1.1;
+    // «built by Lars» (v5.3.0 Punkt 21) beginnt exakt unter dem
+    // «p» von «Spotifree»: Breite des «S» in der Titel-Schrift
+    // messen statt einen festen Wert zu raten, damit die
+    // Ausrichtung auch bei anderer Schrift/Textskalierung stimmt.
+    const titleStyle = TextStyle(
+      fontWeight: FontWeight.w800,
+      fontSize: AppType.sizeScreenTitle,
+      letterSpacing: -0.5,
+      color: Colors.white,
+    );
+    final sPainter = TextPainter(
+      text: const TextSpan(text: 'S', style: titleStyle),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final builtByOffset = sPainter.width;
+    sPainter.dispose();
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
@@ -96,21 +112,39 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             const SizedBox(width: 12),
-            const Flexible(
-              child: Text(
-                'Spotifree',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: AppType.sizeScreenTitle,
-                  letterSpacing: -0.5,
-                  color: Colors.white,
-                ),
+            Flexible(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Spotifree',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: titleStyle,
+                  ),
+                  Padding(
+                    padding: EdgeInsets.only(left: builtByOffset),
+                    child: Text(
+                      'built by Lars',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.sizeMicro,
+                        height: 1,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.white.withValues(alpha: 0.45),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
         ),
+        // Sport-Modus (v5.3.0): keine Riesenkachel mehr, nur noch
+        // das animierte Basketball-Icon oben rechts.
+        actions: const [_SportModeButton(), SizedBox(width: 8)],
       ),
       body: SingleChildScrollView(
         padding: commonSingleChildScrollViewPadding,
@@ -140,86 +174,11 @@ class _HomePageState extends State<HomePage> {
                 );
               },
             ),
-            _buildSportModeCard(),
+            const _CompactStatsStrip(),
             _buildSuggestedPlaylists(playlistHeight),
             _buildSuggestedPlaylists(playlistHeight, showOnlyLiked: true),
-            _buildCurrentMonthRecapSection(),
             _buildRecommendedSongsSection(),
             const MiniPlayerBottomSpace(),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Sport-Modus: ein Tipp startet die Sport-Playlist und Strava.
-  Widget _buildSportModeCard() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
-      child: LiquidGlassContainer(
-        radius: 24,
-        opacity: 0.25,
-        color: accentGreen,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-        onTap: () => startSportMode(context),
-        child: Row(
-          children: [
-            Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                color: accentGreen,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: const Icon(
-                FluentIcons.trophy_24_filled,
-                color: ultraDark,
-                size: 28,
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    context.l10n!.sportMode,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  ValueListenableBuilder<String?>(
-                    valueListenable: sportPlaylistId,
-                    builder: (_, playlistId, __) {
-                      final title = sportPlaylistTitle(playlistId);
-                      return Text(
-                        title == null
-                            ? context.l10n!.sportHomeChoose
-                            : context.l10n!.sportHomeOpen(title),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xCCFFFFFF),
-                          fontSize: 13.5,
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            const Icon(
-              FluentIcons.play_circle_24_filled,
-              color: accentGreen,
-              size: 40,
-            ),
           ],
         ),
       ),
@@ -316,93 +275,6 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildCurrentMonthRecapSection() {
-    return ValueListenableBuilder<bool>(
-      valueListenable: wrappedEnabled,
-      builder: (_, isEnabled, __) {
-        if (!isEnabled) return const SizedBox.shrink();
-
-        final currentMonthKey = listeningStatsMonthKey(DateTime.now());
-        final monthStats = listeningStatsService.monthStats(currentMonthKey);
-        final songs = listeningStatsService.monthTopSongs(currentMonthKey);
-        final displayMinutes = monthDisplayMinutes(monthStats);
-        if (displayMinutes <= 0 && songs.isEmpty) {
-          return const SizedBox.shrink();
-        }
-
-        final previewSongs = songs.take(wrappedShareSongsLimit).toList();
-        final periodLabel = formatMonthPeriodLabel(
-          Localizations.localeOf(context),
-          currentMonthKey,
-        );
-        final colorScheme = Theme.of(context).colorScheme;
-
-        return Container(
-          margin: const EdgeInsets.symmetric(vertical: 12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            gradient: LinearGradient(
-              colors: [
-                colorScheme.primaryContainer.withAlpha(80),
-                colorScheme.secondaryContainer.withAlpha(60),
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SectionHeader(
-                  title: context.l10n!.timeMachine,
-                  icon: FluentIcons.data_trending_24_filled,
-                ),
-                ListeningRecapCard(
-                  periodLabel: periodLabel,
-                  minutes: displayMinutes,
-                  songs: previewSongs,
-                  onSongTap: (index) => _playRecapSongs(previewSongs, index),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: () => context.push('/home/timeMachine'),
-                          icon: const Icon(FluentIcons.arrow_right_24_regular),
-                          label: Text(
-                            context.l10n!.listeningStats,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const WrappedButton(),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _playRecapSongs(
-    List<Map<String, dynamic>> songs,
-    int index,
-  ) async {
-    if (songs.isEmpty) return;
-    await audioHandler.playPlaylistSong(
-      playlist: {'title': context.l10n!.timeMachine, 'list': songs},
-      songIndex: index,
-    );
-  }
-
   Widget _buildRecommendedForYouSection(
     BuildContext context,
     List<dynamic> data,
@@ -416,8 +288,249 @@ class _HomePageState extends State<HomePage> {
 
 }
 
-/// Playlists nebeneinander, horizontal swipebar mit Snap;
-/// die mittlere Karte ist groesser (Mockup v7).
+/// Kompakte Hörstatistik-Zeile auf Home (Korrektur zu Punkt 18):
+/// Die grosse Recap-Karte bleibt weg und Wrapped bleibt in den
+/// Einstellungen unter Statistiken – hier nur eine schmale,
+/// einzeilige Anzeige (Hörzeit des laufenden Monats + Top-Song),
+/// live aus [listeningStatsService] über dessen `revision`.
+/// Kein Wrapped-Zugang: ein Tipp führt nur in die Einstellungen.
+/// Ohne Daten im laufenden Monat verschwindet die Zeile ganz,
+/// statt Platz für eine leere Karte zu belegen.
+class _CompactStatsStrip extends StatelessWidget {
+  const _CompactStatsStrip();
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: listeningStatsService.revision,
+      builder: (context, _, __) {
+        final monthKey = listeningStatsMonthKey(DateTime.now());
+        final minutes = monthDisplayMinutes(
+          listeningStatsService.monthStats(monthKey),
+        );
+        final topSongs = listeningStatsService.monthTopSongs(
+          monthKey,
+          limit: 1,
+        );
+        final topTitle = topSongs.isEmpty
+            ? ''
+            : (topSongs.first['title']?.toString() ?? '').trim();
+        if (minutes <= 0 && topTitle.isEmpty) {
+          return const SizedBox.shrink();
+        }
+
+        final colorScheme = Theme.of(context).colorScheme;
+        final muted = colorScheme.onSurfaceVariant;
+        final hours = minutes ~/ 60;
+        final listeningTime = hours > 0
+            ? '${hours}h ${minutes % 60}m'
+            : '${minutes}m';
+
+        return Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Material(
+            color: colorScheme.onSurface.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(14),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => context.go(NavigationManager.settingsPath),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: colorScheme.onSurface.withValues(alpha: 0.08),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      FluentIcons.data_usage_24_filled,
+                      size: 16,
+                      color: accentGreen,
+                    ),
+                    const SizedBox(width: 8),
+                    // Hörzeit bleibt sichtbar; bei wenig Platz
+                    // kürzt zuerst der Top-Song (Expanded unten),
+                    // diese Zeile ellipsiert erst als letzte.
+                    Flexible(
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(
+                              text:
+                                  '${context.l10n!.statisticsThisMonth}  ',
+                              style: TextStyle(
+                                fontSize: AppType.sizeCaption,
+                                fontWeight: FontWeight.w500,
+                                color: muted,
+                              ),
+                            ),
+                            TextSpan(
+                              text: listeningTime,
+                              style: TextStyle(
+                                fontSize: AppType.sizeBodySmall,
+                                fontWeight: FontWeight.w700,
+                                color: colorScheme.onSurface,
+                              ),
+                            ),
+                          ],
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (topTitle.isNotEmpty) ...[
+                      const SizedBox(width: 10),
+                      Icon(
+                        FluentIcons.music_note_1_24_regular,
+                        size: 14,
+                        color: muted,
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          topTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: AppType.sizeCaption,
+                            fontWeight: FontWeight.w500,
+                            color: muted,
+                          ),
+                        ),
+                      ),
+                    ] else
+                      const Spacer(),
+                    const SizedBox(width: 4),
+                    Icon(
+                      FluentIcons.chevron_right_24_regular,
+                      size: 16,
+                      color: muted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Sport-Modus-Button oben rechts (v5.3.0): Basketball-Icon,
+/// endlos dezent drehend und springend. Ein Tipp startet den
+/// Sport-Modus wie bisher über [startSportMode] – inklusive
+/// Playlist-Auswahl/Hinweis, falls noch keine Sport-Playlist
+/// gesetzt ist (Logik unverändert in sport_mode.dart).
+class _SportModeButton extends StatefulWidget {
+  const _SportModeButton();
+
+  @override
+  State<_SportModeButton> createState() => _SportModeButtonState();
+}
+
+class _SportModeButtonState extends State<_SportModeButton>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  // Eine volle Drehung pro Durchlauf, zwei kleine Sprünge darin:
+  // langsam und klein genug, um dezent zu bleiben.
+  late final AnimationController _controller;
+
+  bool _animationsEnabled = true;
+  bool _appInForeground = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3200),
+    );
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Systemeinstellung «Animationen reduzieren» respektieren.
+    _animationsEnabled = !MediaQuery.disableAnimationsOf(context);
+    _syncAnimation();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Im Hintergrund nicht weiter animieren (Akku/Performance).
+    _appInForeground = state == AppLifecycleState.resumed;
+    _syncAnimation();
+  }
+
+  void _syncAnimation() {
+    if (_animationsEnabled && _appInForeground) {
+      if (!_controller.isAnimating) _controller.repeat();
+    } else {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: context.l10n!.sportMode,
+      // 48x48 Tippfläche, Icon selbst bleibt klein.
+      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+      padding: EdgeInsets.zero,
+      splashColor: accentGreen.withValues(alpha: 0.16),
+      highlightColor: accentGreen.withValues(alpha: 0.08),
+      onPressed: () => startSportMode(context),
+      // Nur das Icon wird pro Frame neu gebaut (AnimatedBuilder),
+      // RepaintBoundary isoliert das Neuzeichnen auf diese Fläche.
+      icon: RepaintBoundary(
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, child) {
+            final t = _controller.value;
+            // Endlos drehen: 0..2π pro Durchlauf.
+            final angle = t * 2 * math.pi;
+            // Springen: zwei Hüpfbögen pro Drehung, max. 5 px hoch.
+            final hop = math.sin(math.pi * ((t * 2) % 1));
+            return Transform.translate(
+              offset: Offset(0, -5 * hop),
+              child: Transform.rotate(angle: angle, child: child),
+            );
+          },
+          child: const Icon(
+            Icons.sports_basketball,
+            color: accentGreen,
+            size: 28,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Playlists nebeneinander, horizontal swipebar mit Snap
+/// (v5.3.0 Punkt 17): Karten eng beieinander, die mittlere
+/// Karte ist am groessten, Nachbarn kleiner/dunkler/tiefer.
+/// Scale, Opacity und Offset folgen kontinuierlich der
+/// Scroll-Position (PageController.page als double).
+///
+/// Kein setState pro Scroll-Frame: jede Karte haengt per
+/// AnimatedBuilder direkt am Controller und baut pro Frame
+/// nur Transform/Opacity neu; Cube und Titel bleiben als
+/// gleiches child-Widget stehen (kein Neuaufbau der Seite).
 class _ScalingPlaylistCarousel extends StatefulWidget {
   const _ScalingPlaylistCarousel({
     required this.playlists,
@@ -435,60 +548,189 @@ class _ScalingPlaylistCarousel extends StatefulWidget {
 }
 
 class _ScalingPlaylistCarouselState extends State<_ScalingPlaylistCarousel> {
-  final _controller = PageController(viewportFraction: 0.58);
-  double _page = 0;
+  /// Abstand zwischen zwei unskalierten Cubes; der Pitch
+  /// (Kartenmitte zu Kartenmitte) ist Cube + dieser Wert.
+  static const _cardGap = 10.0;
+  static const _titleGap = 8.0;
+
+  /// Obergrenze fuer Tablet/Desktop, damit die mittlere
+  /// Karte dort nicht riesig wird und mehrere Karten
+  /// nebeneinander sichtbar bleiben.
+  static const _maxCubeSize = 200.0;
+
+  PageController? _controller;
+  double? _viewportFraction;
+
+  double _titleHeight(TextScaler textScaler) => math.min(
+    textScaler.scale(AppType.sizeListTitle) * 1.2,
+    widget.height * 0.22,
+  );
+
+  /// Cube fuellt die verfuegbare Hoehe (abzueglich Titel,
+  /// Abstand und 12 px Luft oben/unten fuer den Offset der
+  /// Nachbarkarten), ist aber hoechstens 46 % der
+  /// Viewport-Breite, damit die Nachbarn anschnittweise
+  /// sichtbar bleiben.
+  double _cubeSize(double viewportWidth, TextScaler textScaler) {
+    final byHeight =
+        widget.height - _titleGap - _titleHeight(textScaler) - 12;
+    return math.max(
+      0.0,
+      math.min(byHeight, math.min(viewportWidth * 0.46, _maxCubeSize)),
+    );
+  }
 
   @override
-  void initState() {
-    super.initState();
-    _controller.addListener(() {
-      final page = _controller.page ?? 0;
-      if ((page - _page).abs() > 0.001) setState(() => _page = page);
-    });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Viewport-Breite: Home-Padding ist horizontal je 10
+    // (commonSingleChildScrollViewPadding). Die Fraction
+    // wird aus dem gewuenschten Pitch abgeleitet statt
+    // fix zu sein, damit die Karten auf jeder Breite
+    // gleich eng stehen.
+    final viewportWidth = math.max(
+      1.0,
+      MediaQuery.sizeOf(context).width - 20,
+    );
+    final pitch =
+        _cubeSize(viewportWidth, MediaQuery.textScalerOf(context)) +
+        _cardGap;
+    final fraction = (pitch / viewportWidth).clamp(0.08, 0.75);
+    final controller = _controller;
+    if (controller == null) {
+      _controller = PageController(viewportFraction: fraction);
+      _viewportFraction = fraction;
+    } else if ((_viewportFraction! - fraction).abs() > 0.01) {
+      // Rotation/Resize: neuen Controller mit passender
+      // Fraction, aktuelle Seite bleibt erhalten.
+      final page = controller.hasClients
+          ? (controller.page ?? 0).round()
+          : 0;
+      _controller = PageController(
+        viewportFraction: fraction,
+        initialPage: page.clamp(0, math.max(0, widget.itemCount - 1)),
+      );
+      _viewportFraction = fraction;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => controller.dispose(),
+      );
+    }
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return PageView.builder(
-      controller: _controller,
-      itemCount: widget.itemCount,
-      itemBuilder: (context, index) {
-        final playlist = widget.playlists[index];
-        final distance = (_page - index).abs().clamp(0.0, 1.0);
-        final scale = 1.06 - distance * 0.22;
-        return Center(
-          child: Transform.scale(
-            scale: scale,
-            child: Opacity(
-              opacity: 1 - distance * 0.35,
-              child: GestureDetector(
-                onTap: () =>
-                    context.push('/home/playlist/${playlist['ytid']}'),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    PlaylistCube(playlist, size: widget.height * 0.70),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: widget.height * 0.9,
-                      child: Text(
-                        playlist['title']?.toString() ?? '',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
+    final controller = _controller!;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final textScaler = MediaQuery.textScalerOf(context);
+        final cubeSize = _cubeSize(constraints.maxWidth, textScaler);
+        final pitch = cubeSize + _cardGap;
+        return PageView.builder(
+          controller: controller,
+          itemCount: widget.itemCount,
+          // Eine Karte Vorlauf, damit deren Artwork beim
+          // schnellen Swipen schon dekodiert ist.
+          cacheExtent: pitch,
+          // Snap auf die Kartenmitte, an den Enden weiches
+          // Bouncing statt hartem Anschlag.
+          physics: const PageScrollPhysics(
+            parent: BouncingScrollPhysics(),
+          ),
+          itemBuilder: (context, index) => _buildCard(
+            context,
+            controller,
+            index,
+            cubeSize: cubeSize,
+            pitch: pitch,
+            textScaler: textScaler,
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildCard(
+    BuildContext context,
+    PageController controller,
+    int index, {
+    required double cubeSize,
+    required double pitch,
+    required TextScaler textScaler,
+  }) {
+    final playlist = widget.playlists[index];
+    // Cube und Titel einmal bauen; pro Scroll-Frame werden
+    // nur Transform/Opacity um sie herum aktualisiert.
+    final cube = RepaintBoundary(
+      child: PlaylistCube(playlist, size: cubeSize),
+    );
+    final title = SizedBox(
+      width: pitch - 8,
+      height: _titleHeight(textScaler),
+      child: Text(
+        playlist['title']?.toString() ?? '',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        // Titel wird nicht mit skaliert, bleibt lesbar;
+        // nur die Opacity der Karte nimmt aussen ab.
+        style: const TextStyle(
+          fontSize: AppType.sizeListTitle,
+          height: 1.2,
+          fontWeight: FontWeight.w700,
+          color: Colors.white,
+        ),
+      ),
+    );
+    return AnimatedBuilder(
+      animation: controller,
+      child: cube,
+      builder: (context, child) {
+        final page = controller.hasClients
+            ? controller.page ?? index.toDouble()
+            : index.toDouble();
+        final distance = (page - index).abs();
+        // near: Mitte -> direkter Nachbar, far: zweiter
+        // Nachbar (auf breiten Screens sichtbar). Linear,
+        // damit die Skalierung 1:1 am Finger haengt.
+        final near = math.min(distance, 1.0);
+        final far = math.min(math.max(distance - 1, 0.0), 1.0);
+        final scale = 1 - 0.18 * near - 0.06 * far;
+        final opacity = 1 - 0.40 * near - 0.15 * far;
+        return Align(
+          alignment: Alignment.topCenter,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Transform.translate(
+              offset: Offset(0, 6 * near + 4 * far),
+              child: Opacity(
+                opacity: opacity,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () =>
+                      context.push('/home/playlist/${playlist['ytid']}'),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: pitch - 8,
+                        height: cubeSize,
+                        child: Center(
+                          child: Transform.scale(
+                            scale: scale,
+                            child: child,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: _titleGap),
+                      title,
+                    ],
+                  ),
                 ),
               ),
             ),

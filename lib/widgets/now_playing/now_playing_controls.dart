@@ -30,6 +30,7 @@ import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
 import 'package:musify/services/local_files_service.dart';
 import 'package:musify/services/router_service.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/utilities/flutter_toast.dart';
@@ -94,26 +95,34 @@ class NowPlayingControls extends StatelessWidget {
         final fontScale =
             (isCompact ? 0.9 : 1.0) / textScale.clamp(1.0, 1.3);
 
-        // v5.2: Bogen und Play-Button weiter unten, der Bogen
-        // staerker als der Play-Button. Der Abstand Titel->Bogen
-        // waechst am meisten, der Abstand Bogen->Play nur wenig,
-        // zusaetzlich sitzt der Bogen in seiner Flaeche tiefer
-        // (siehe arc_progress.dart). Auf hoeheren Bildschirmen
-        // kommt ein begrenzter Zusatz dazu, auf kleinen bleibt es
-        // bei den Mindestabstaenden, damit unten genug Luft zur
-        // Download-Plus-Shuffle-Pille bleibt.
+        // v5.3 (Punkt 8): Bogen, Play und Vor/Zurueck als enger
+        // Cluster deutlich tiefer. Der Abstand Bogen->Play ist
+        // klein (6 statt 14), dafuer waechst der Abstand
+        // Titel->Bogen: Basis 20 statt 10, auf hoeheren
+        // Bildschirmen kommt 85% der Zusatzhoehe ueber dem
+        // 300dp-Slot dazu (gedeckelt auf 110), der Cluster wird
+        // also Richtung Pille geschoben statt oben zu kleben.
+        // Hoehenbudget 360x640 (ca. 48dp SafeArea, Slot 300dp,
+        // Rechnung in now_playing_page.dart): Titel ca. 68 +
+        // Abstand 20 + Bogen ca. 107 + Zeiten ca. 20 + Abstand 6
+        // + Play ca. 63 = ca. 284, es bleiben ca. 16dp Luft zur
+        // Pille. Unguenstigster Fall 412x640 (Play ca. 80):
+        // ca. 292 von 300, ca. 8dp Luft, keine Kollision. Bei
+        // groesserer SafeArea/Schrift greift die Compact-Stufe
+        // bzw. die FittedBox unten skaliert minimal herunter,
+        // statt dass etwas ueberlaeuft.
         final extraDown =
-            ((availableHeight - 300) / 12).clamp(0.0, 10.0).toDouble();
+            ((availableHeight - 300) * 0.85).clamp(0.0, 110.0).toDouble();
         final arcTopGap = isVeryCompact
+            ? 10.0
+            : isCompact
+            ? 16.0
+            : 20.0 + extraDown;
+        final playTopGap = isVeryCompact
             ? 4.0
             : isCompact
-            ? 6.0
-            : 10.0 + extraDown * 0.3;
-        final playTopGap = isVeryCompact
-            ? 6.0
-            : isCompact
-            ? 8.0
-            : 14.0 + extraDown * 0.2;
+            ? 5.0
+            : 6.0;
 
         // Bogenbreite an die Slot-Hoehe koppeln: Auf breiten, aber
         // niedrigen Bildschirmen (z. B. 412x640) wuerde der volle
@@ -140,21 +149,29 @@ class NowPlayingControls extends StatelessWidget {
                   horizontal: isDesktop ? 16 : 24,
                   vertical: spacing,
                 ),
-                child: Column(
+                // Displayed name follows a rename immediately; the
+                // MediaItem itself (notification etc.) is unchanged.
+                child: ValueListenableBuilder(
+                  valueListenable: songNameOverrides,
+                  builder: (_, __, ___) => Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onLongPress: () => _copyNowPlayingSong(context, metadata),
                       child: MarqueeTextWidget(
-                        text: metadata.title,
+                        text: displaySongTitle(
+                          metadata.extras?['ytid'],
+                          metadata.title,
+                        ),
                         fontColor: Colors.white,
                         fontSize: titleFontSize * fontScale,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                     SizedBox(height: spacing),
-                    if (metadata.artist != null)
+                    if (metadata.artist != null ||
+                        hasSongNameOverride(metadata.extras?['ytid']))
                       GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: canOpenArtist
@@ -162,13 +179,17 @@ class NowPlayingControls extends StatelessWidget {
                             : null,
                         onLongPress: () => _copyNowPlayingSong(context, metadata),
                         child: MarqueeTextWidget(
-                          text: metadata.artist!,
+                          text: displaySongArtist(
+                            metadata.extras?['ytid'],
+                            metadata.artist ?? '',
+                          ),
                           fontColor: Colors.white70,
                           fontSize: artistFontSize * fontScale,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
                   ],
+                  ),
                 ),
               ),
               SizedBox(height: arcTopGap),
@@ -323,7 +344,11 @@ class PlayerControlButtons extends StatelessWidget {
               buttonConstraints: buttonConstraints,
               buttonPadding: buttonPadding,
               controlIconSize: controlIconSize,
-              buttonSpacing: buttonSpacing * 1.6,
+              // v5.3 (Punkt 8): Vor/Zurueck naeher an Play
+              // (Faktor 0.85 statt 1.6, also ca. 14 statt 26dp
+              // auf normalen, ca. 9 statt 16dp auf schmalen
+              // Geraeten). Button-Groessen/Touchziele unveraendert.
+              buttonSpacing: buttonSpacing * 0.85,
               minButtonSize: minButtonSize,
               playPadding: playPadding,
             ),

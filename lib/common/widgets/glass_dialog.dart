@@ -29,7 +29,7 @@ class GlassDialog extends StatelessWidget {
     super.key,
     required this.child,
     this.radius = 24,
-    this.opacity = 0.09,
+    this.opacity = 1.0,
     this.padding = const EdgeInsets.all(24),
     this.maxWidth = 400,
   });
@@ -45,7 +45,15 @@ class GlassDialog extends StatelessWidget {
     final theme = Theme.of(context);
     final isLight = theme.brightness == Brightness.light;
     return Dialog(
-      backgroundColor: Colors.transparent,
+      // Deckende Volltonfarbe auch auf der Dialog-Huelle selbst,
+      // nicht nur im inneren Container.
+      backgroundColor:
+          isLight ? theme.colorScheme.surfaceContainerLow : ultraDarkElevated,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+      ),
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth: maxWidth,
@@ -83,7 +91,7 @@ class GlassAlertDialog extends StatelessWidget {
     this.content,
     required this.actions,
     this.radius = 24,
-    this.opacity = 0.09,
+    this.opacity = 1.0,
   });
 
   final Widget? icon;
@@ -207,7 +215,9 @@ class GlassDialogAction extends StatelessWidget {
       case _DialogActionVariant.outlined:
         return LiquidGlassContainer(
           radius: 12,
-          opacity: 0.06,
+          // Deckende Volltonfarbe, abgesetzt von der Dialogflaeche.
+          color: colorScheme.surfaceContainerHigh,
+          opacity: 1.0,
           padding: EdgeInsets.zero,
           child: TextButton(
             onPressed: onPressed,

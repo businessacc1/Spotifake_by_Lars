@@ -28,7 +28,9 @@ import 'package:musify/widgets/flip_card.dart';
 import 'package:musify/widgets/now_playing/bottom_actions_row.dart';
 import 'package:musify/widgets/now_playing/now_playing_artwork.dart';
 import 'package:musify/widgets/now_playing/now_playing_controls.dart';
+import 'package:musify/widgets/overflow_menu_button.dart';
 import 'package:musify/widgets/queue_list_view.dart';
+import 'package:musify/widgets/song_rename_menu.dart';
 
 class NowPlayingPage extends StatefulWidget {
   const NowPlayingPage({super.key});
@@ -108,7 +110,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                   ),
                   Column(
                 children: [
-                  _buildAppBar(context, colorScheme),
+                  _buildAppBar(context, colorScheme, metadata),
                   Expanded(
                     child: isLargeScreen
                         ? _DesktopLayout(
@@ -138,7 +140,13 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     );
   }
 
-  Widget _buildAppBar(BuildContext context, ColorScheme colorScheme) {
+  Widget _buildAppBar(
+    BuildContext context,
+    ColorScheme colorScheme,
+    MediaItem metadata,
+  ) {
+    final ytid = metadata.extras?['ytid']?.toString() ?? '';
+    final isLive = metadata.extras?['isLive'] == true;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: Row(
@@ -154,6 +162,24 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
             ),
             onPressed: () => Navigator.pop(context),
           ),
+          const Spacer(),
+          // Song menu for the playing song: rename / restore name.
+          if (!isLive && ytid.isNotEmpty)
+            OverflowMenuButton<String>(
+              color: Colors.white,
+              onSelected: (value) => handleSongRenameMenuAction(
+                context: context,
+                value: value,
+                ytid: ytid,
+                title: metadata.title,
+                artist: metadata.artist ?? '',
+              ),
+              itemBuilder: (context) => buildSongRenameMenuItems(
+                context: context,
+                colorScheme: colorScheme,
+                ytid: ytid,
+              ),
+            ),
         ],
       ),
     );
@@ -251,17 +277,20 @@ class _MobileLayout extends StatelessWidget {
   Widget _buildPortraitLayout(BuildContext context) {
     final isLive = metadata.extras?['isLive'] ?? false;
 
-    // Hoehenbudget Portrait (v5.2, Bogen/Play weiter unten):
-    // Fix sind AppBar 52 (Button 48 + 2*2 Padding), oben 4,
-    // Pille 48, unten 8, zusammen 112dp. Der Rest geht 3:5 an
-    // Cover-Flaeche und Controls. Beispiel kleines Handy
-    // 360x640 mit ca. 48dp SafeArea: Inhalt 592, Expanded 480,
-    // Cover 180, Controls 300. Darin: Titelblock ca. 68,
-    // Abstand 10, Bogen (315 breit, gedeckelt) ca. 107 + Zeiten
-    // 20, Abstand 14, Play-Button 68, zusammen ca. 287. Es
-    // bleiben ca. 13dp Luft zwischen Play-Button und Pille,
-    // keine Ueberlappung. Bei 412x640 (Play 81, Titel ca. 59)
-    // sind es ca. 291 von 300, also ca. 9dp Luft.
+    // Hoehenbudget Portrait (v5.3, Punkt 8: Bogen/Play enger
+    // und tiefer): Fix sind AppBar 52 (Button 48 + 2*2
+    // Padding), oben 4, Pille 48, unten 8, zusammen 112dp. Der
+    // Rest geht 3:5 an Cover-Flaeche und Controls. Beispiel
+    // kleines Handy 360x640 mit ca. 48dp SafeArea: Inhalt 592,
+    // Expanded 480, Cover 180, Controls 300. Darin: Titelblock
+    // ca. 68, Abstand 20, Bogen (315 breit, gedeckelt) ca. 107
+    // + Zeiten 20, Abstand 6, Play-Button ca. 63, zusammen
+    // ca. 284. Es bleiben ca. 16dp Luft zwischen Play-Button
+    // und Pille, keine Ueberlappung. Bei 412x640 (Play ca. 80,
+    // Titel ca. 59) sind es ca. 292 von 300, also ca. 8dp Luft.
+    // Auf hoeheren Geraeten waechst nur der Abstand ueber dem
+    // Bogen (siehe now_playing_controls.dart), der Cluster
+    // bleibt unten bei der Pille.
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Column(

@@ -37,17 +37,25 @@ void showToast(
 
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(
+      // Komplett deckende Volltonfarbe (surfaceContainerLow ist
+      // im Liquid-Glass-Scheme opak), nie transparent.
+      backgroundColor: colorScheme.surfaceContainerLow,
       margin: EdgeInsets.fromLTRB(16, 12, 16, bottomMargin),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       content: Row(
         children: [
           Icon(
             icon ?? FluentIcons.checkmark_circle_20_regular,
-            color: colorScheme.onSecondaryContainer,
+            color: colorScheme.onSurface,
             size: 20,
           ),
           const SizedBox(width: 12),
-          Expanded(child: Text(text)),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(color: colorScheme.onSurface),
+            ),
+          ),
         ],
       ),
       duration: duration,
@@ -70,17 +78,23 @@ void showToastWithButton(
 
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(
+      backgroundColor: colorScheme.surfaceContainerLow,
       margin: EdgeInsets.fromLTRB(16, 12, 16, bottomMargin),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       content: Row(
         children: [
           Icon(
             icon ?? FluentIcons.info_20_regular,
-            color: colorScheme.onSecondaryContainer,
+            color: colorScheme.onSurface,
             size: 20,
           ),
           const SizedBox(width: 12),
-          Expanded(child: Text(text)),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(color: colorScheme.onSurface),
+            ),
+          ),
         ],
       ),
       action: SnackBarAction(

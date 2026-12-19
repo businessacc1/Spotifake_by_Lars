@@ -135,8 +135,10 @@ class NavigationManager {
 
   static const String homePath = '/home';
   static const String timeMachinePath = '$homePath/timeMachine';
-  static const String wrappedPath = '$timeMachinePath/wrapped';
   static const String settingsPath = '/settings';
+  // Wrapped is only reachable from the settings statistics (v5.3.0),
+  // not from Home or the Time Machine anymore.
+  static const String wrappedPath = '$settingsPath/wrapped';
   static const String searchPath = '/search';
   static const String libraryPath = '/library';
 
@@ -173,14 +175,6 @@ class NavigationManager {
                 path: 'timeMachine',
                 pageBuilder: (context, state) =>
                     _pushPage(child: const TimeMachinePage(), state: state),
-                routes: [
-                  GoRoute(
-                    path: 'wrapped',
-                    parentNavigatorKey: parentNavigatorKey,
-                    pageBuilder: (context, state) =>
-                        _pushPage(child: const WrappedPage(), state: state),
-                  ),
-                ],
               ),
               GoRoute(
                 path: 'library',
@@ -247,9 +241,15 @@ class NavigationManager {
             routes: [
               GoRoute(
                 path: 'userSongs/:page',
+                // Liked Songs has no UI anymore; old links land in the
+                // library instead of a dead page. Stored data is kept.
+                redirect: (context, state) =>
+                    state.pathParameters['page'] == 'liked'
+                    ? libraryPath
+                    : null,
                 pageBuilder: (context, state) => _pushPage(
                   child: UserSongsPage(
-                    page: state.pathParameters['page'] ?? 'liked',
+                    page: state.pathParameters['page'] ?? 'recents',
                   ),
                   state: state,
                 ),
@@ -275,6 +275,12 @@ class NavigationManager {
               return getPage(child: const SettingsPage(), state: state);
             },
             routes: [
+              GoRoute(
+                path: 'wrapped',
+                parentNavigatorKey: parentNavigatorKey,
+                pageBuilder: (context, state) =>
+                    _pushPage(child: const WrappedPage(), state: state),
+              ),
               GoRoute(
                 path: 'license',
                 pageBuilder: (context, state) => _pushPage(

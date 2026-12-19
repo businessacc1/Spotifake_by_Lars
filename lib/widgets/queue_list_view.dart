@@ -28,9 +28,12 @@ import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/theme/app_typography.dart';
 import 'package:musify/widgets/confirmation_dialog.dart';
 import 'package:musify/widgets/no_artwork_cube.dart';
+import 'package:musify/widgets/overflow_menu_button.dart';
+import 'package:musify/widgets/song_rename_menu.dart';
 
 class QueueWidget extends StatefulWidget {
   const QueueWidget({super.key, this.isBottomSheet = false});
@@ -472,35 +475,47 @@ class QueueTile extends StatelessWidget {
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        song['title']?.toString() ?? '',
-                        style: TextStyle(
-                          color: isCurrentSong
-                              ? colorScheme.primary
-                              : colorScheme.onSurface,
-                          fontSize: AppType.sizeBody,
-                          fontWeight: isCurrentSong
-                              ? FontWeight.w600
-                              : FontWeight.w500,
+                  // Renames apply here immediately, even though the
+                  // queue entries themselves still carry the original
+                  // name (they come from the audio handler).
+                  child: ValueListenableBuilder(
+                    valueListenable: songNameOverrides,
+                    builder: (_, __, ___) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          displaySongTitle(
+                            song['ytid'],
+                            song['title']?.toString() ?? '',
+                          ),
+                          style: TextStyle(
+                            color: isCurrentSong
+                                ? colorScheme.primary
+                                : colorScheme.onSurface,
+                            fontSize: AppType.sizeBody,
+                            fontWeight: isCurrentSong
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        song['artist']?.toString() ?? '',
-                        style: TextStyle(
-                          color: colorScheme.onSurfaceVariant,
-                          fontSize: AppType.sizeCaption,
-                          fontWeight: FontWeight.w400,
+                        const SizedBox(height: 2),
+                        Text(
+                          displaySongArtist(
+                            song['ytid'],
+                            song['artist']?.toString() ?? '',
+                          ),
+                          style: TextStyle(
+                            color: colorScheme.onSurfaceVariant,
+                            fontSize: AppType.sizeCaption,
+                            fontWeight: FontWeight.w400,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -519,6 +534,20 @@ class QueueTile extends StatelessWidget {
                   ),
                   const SizedBox(width: 6),
                 ],
+                OverflowMenuButton<String>(
+                  onSelected: (value) => handleSongRenameMenuAction(
+                    context: context,
+                    value: value,
+                    ytid: song['ytid']?.toString() ?? '',
+                    title: song['title']?.toString() ?? '',
+                    artist: song['artist']?.toString() ?? '',
+                  ),
+                  itemBuilder: (context) => buildSongRenameMenuItems(
+                    context: context,
+                    colorScheme: colorScheme,
+                    ytid: song['ytid']?.toString() ?? '',
+                  ),
+                ),
                 ReorderableDragStartListener(
                   index: index,
                   child: Padding(

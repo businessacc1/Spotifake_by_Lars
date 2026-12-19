@@ -22,7 +22,6 @@
 import 'dart:async';
 
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musify/constants/app_constants.dart';
 import 'package:musify/extensions/l10n.dart';
@@ -31,7 +30,6 @@ import 'package:musify/services/artist_service.dart';
 import 'package:musify/services/common_services.dart';
 import 'package:musify/services/data_manager.dart';
 import 'package:musify/services/playlist_download_service.dart';
-import 'package:musify/services/playlist_sharing.dart';
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/app_utils.dart';
@@ -56,7 +54,10 @@ import 'package:musify/widgets/song_bar.dart';
 import 'package:musify/widgets/sort_chips.dart';
 import 'package:musify/widgets/spinner.dart';
 
-enum PlaylistSortType { default_, title, artist, dateAdded }
+/// Playlist sort options (v5.3.0): own order, name, artist, duration.
+/// «Hinzugefügt am» (`dateAdded`) was removed; a stored legacy value no
+/// longer matches any entry and safely falls back to [default_] below.
+enum PlaylistSortType { default_, title, artist, duration }
 
 class PlaylistPage extends StatefulWidget {
   const PlaylistPage({
@@ -369,7 +370,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
                 if (!isUserCreated) _buildSyncButton(),
               ],
               if (songsLength > 0) _buildDownloadButton(),
-              if (isUserCreated) ...[_buildShareButton(), _buildEditButton()],
+              if (isUserCreated) _buildEditButton(),
             ],
           ),
         ],
@@ -404,35 +405,6 @@ class _PlaylistPageState extends State<PlaylistPage> {
         ],
         const SizedBox(height: 16),
       ],
-    );
-  }
-
-  Widget _buildShareButton() {
-    return IconButton.filledTonal(
-      icon: const Icon(FluentIcons.share_24_regular),
-      iconSize: 24,
-      onPressed: () async {
-        try {
-          final encodedPlaylist = PlaylistSharingService.encodePlaylist(
-            _playlist,
-          );
-          final url = 'musify://playlist/custom/$encodedPlaylist';
-          await Clipboard.setData(ClipboardData(text: url));
-          if (mounted) {
-            showToast(context, context.l10n!.linkCopied);
-          }
-        } catch (e, stackTrace) {
-          logger.log(
-            'Error sharing playlist',
-            error: e,
-            stackTrace: stackTrace,
-          );
-          if (mounted) {
-            showToast(context, context.l10n!.error);
-          }
-        }
-      },
-      tooltip: context.l10n!.share,
     );
   }
 
@@ -643,8 +615,8 @@ class _PlaylistPageState extends State<PlaylistPage> {
         return context.l10n!.name;
       case PlaylistSortType.artist:
         return context.l10n!.artist;
-      case PlaylistSortType.dateAdded:
-        return context.l10n!.dateAdded;
+      case PlaylistSortType.duration:
+        return context.l10n!.duration;
     }
   }
 
@@ -694,7 +666,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
         _originalPlaylistList,
         'artist',
       ),
-      PlaylistSortType.dateAdded => sortSongsNewestFirst(_originalPlaylistList),
+      PlaylistSortType.duration => sortSongsByDuration(_originalPlaylistList),
     };
   }
 
@@ -762,7 +734,9 @@ class _PlaylistPageState extends State<PlaylistPage> {
         color: colorScheme.primary,
         foreground: colorScheme.onPrimary,
         icon: FluentIcons.text_bullet_list_add_24_filled,
-        label: context.l10n!.addToQueue,
+        // Nur kurzes Label (v5.3.0): «+ Warteschlange» statt
+        // «Zur Warteschlange hinzufügen» (bestehender l10n-Key).
+        label: '+ ${context.l10n!.queue}',
         borderRadius: borderRadius,
       ),
       secondaryBackground: canRemove
@@ -771,7 +745,9 @@ class _PlaylistPageState extends State<PlaylistPage> {
               color: colorScheme.error,
               foreground: colorScheme.onError,
               icon: FluentIcons.delete_24_filled,
-              label: context.l10n!.removeFromPlaylist,
+              // Nur kurzes Label (v5.3.0): «Löschen» statt
+              // «Aus Wiedergabeliste entfernen» (bestehender Key).
+              label: context.l10n!.delete,
               borderRadius: borderRadius,
               iconLast: true,
             )
@@ -810,7 +786,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
     required BorderRadius borderRadius,
     bool iconLast = false,
   }) {
-    final iconWidget = Icon(icon, color: foreground);
+    final iconWidget = Icon(icon, color: foreground, size: 22);
     // Kein Flexible in der min-Row: das streckte die Row auf volle
     // Breite und trennte Label und Icon an die Raender (B3).
     // Stattdessen begrenzte Labelbreite, Gruppe bleibt am Rand.
@@ -821,8 +797,13 @@ class _PlaylistPageState extends State<PlaylistPage> {
       child: Text(
         label,
         maxLines: 1,
+        softWrap: false,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: foreground, fontWeight: FontWeight.w600),
+        style: TextStyle(
+          color: foreground,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     );
     return Container(

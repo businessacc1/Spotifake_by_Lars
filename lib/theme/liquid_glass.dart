@@ -174,7 +174,8 @@ BoxDecoration liquidGlassCoverDecoration({
   );
 }
 
-/// Liquid glass decoration for bottom sheets and dialogs (radius 28)
+/// Decoration for bottom sheets and dialogs (radius 28).
+/// Pop-ups are always fully opaque solid color, never glass.
 BoxDecoration liquidGlassBottomSheetDecoration({
   required ColorScheme colorScheme,
   required bool isLight,
@@ -185,7 +186,7 @@ BoxDecoration liquidGlassBottomSheetDecoration({
       : ultraDarkElevated;
 
   return BoxDecoration(
-    color: bgColor.withValues(alpha: 0.95),
+    color: bgColor.withValues(alpha: 1.0),
     borderRadius: BorderRadius.vertical(top: Radius.circular(radius)),
     border: Border.fromBorderSide(
       BorderSide(
@@ -203,18 +204,18 @@ BoxDecoration liquidGlassBottomSheetDecoration({
   );
 }
 
-/// Liquid glass decoration for snackbars/toasts
+/// Decoration for snackbars/toasts: fully opaque solid color.
 BoxDecoration liquidGlassSnackBarDecoration({
   required ColorScheme colorScheme,
   required bool isLight,
   double radius = 16,
 }) {
   final bgColor = isLight
-      ? colorScheme.secondaryContainer
+      ? colorScheme.surfaceContainerLow
       : ultraDarkElevated;
 
   return BoxDecoration(
-    color: bgColor.withValues(alpha: 0.95),
+    color: bgColor.withValues(alpha: 1.0),
     borderRadius: BorderRadius.circular(radius),
     border: Border.fromBorderSide(
       BorderSide(
@@ -232,7 +233,7 @@ BoxDecoration liquidGlassSnackBarDecoration({
   );
 }
 
-/// Liquid glass decoration for menus/dropdowns
+/// Decoration for menus/dropdowns: fully opaque solid color.
 BoxDecoration liquidGlassMenuDecoration({
   required ColorScheme colorScheme,
   required bool isLight,
@@ -243,7 +244,7 @@ BoxDecoration liquidGlassMenuDecoration({
       : ultraDarkElevated;
 
   return BoxDecoration(
-    color: bgColor.withValues(alpha: 0.95),
+    color: bgColor.withValues(alpha: 1.0),
     borderRadius: BorderRadius.circular(radius),
     border: Border.fromBorderSide(
       BorderSide(

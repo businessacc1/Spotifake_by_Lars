@@ -53,7 +53,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
           : AudioPipeline(androidAudioEffects: [androidEqualizer]),
       audioLoadConfiguration: const AudioLoadConfiguration(
         androidLoadControl: AndroidLoadControl(
-          maxBufferDuration: Duration(seconds: 60),
+          // Grosser Puffer, damit kurze Netzunterbrueche (WLAN-Wechsel,
+          // Doze) nicht sofort zum Buffering-Hänger werden.
+          maxBufferDuration: Duration(seconds: 180),
           bufferForPlaybackDuration: Duration(milliseconds: 500),
           bufferForPlaybackAfterRebufferDuration: Duration(seconds: 3),
         ),
@@ -79,6 +81,11 @@ class MusifyAudioHandler extends BaseAudioHandler {
   late final AndroidEqualizer? _androidEqualizer;
   late final AudioPlayer audioPlayer;
   bool _equalizerInitialized = false;
+  // Persisted EQ values not yet confirmed on the live effect (changed
+  // without a loaded source, or applying them failed). Re-applied on
+  // the next playback start.
+  bool _equalizerDirty = true;
+  int _equalizerGeneration = 0;
   Future<bool>? _equalizerInitFuture;
   DateTime _equalizerRetryNotBefore = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -116,7 +123,23 @@ class MusifyAudioHandler extends BaseAudioHandler {
   int _activePreloadCount = 0;
   Timer? _preloadTimer;
   final Set<String> _preloadingYtIds = <String>{};
-  final Set<String> _preloadedYtIds = <String>{};
+  // Zeitpunkt des Preloads: eine vor Stunden gecachte Stream-URL kann
+  // abgelaufen sein, dann darf erneut vorgeladen werden.
+  final Map<String, DateTime> _preloadedAt = <String, DateTime>{};
+
+  // Fehler-Recovery (Netzwechsel/Doze): gleicher Song wird mit Backoff
+  // und frischer Stream-URL neu geladen, statt sofort zu skippen bzw.
+  // nach wenigen Fehlern komplett zu stoppen.
+  Timer? _errorRetryTimer;
+  Timer? _bufferingWatchdogTimer;
+  int _sameSongRetryCount = 0;
+  int _sameSongRetryIndex = -1;
+  int _streamRecoveryAttempts = 0;
+  int _streamRecoveryIndex = -1;
+  DateTime? _lastStreamRecoveryAt;
+  int _giveUpRetryCycles = 0;
+  bool _pendingRecoverySeek = false;
+  bool _interruptedWhilePlaying = false;
 
   // Crossfade state: second player used to overlap the upcoming song.
   // ignore: unused_field
@@ -160,6 +183,12 @@ class MusifyAudioHandler extends BaseAudioHandler {
       : preloadCount.value.clamp(1, 5);
   static const int _maxConcurrentPreloads = 2;
   static const Duration _errorRetryDelay = Duration(seconds: 2);
+  static const int _maxSameSongRetries = 2;
+  static const int _maxStreamRecoveryAttempts = 5;
+  static const int _maxGiveUpRetryCycles = 6;
+  static const Duration _bufferingWatchdogTimeout = Duration(seconds: 25);
+  static const Duration _streamUrlFetchTimeout = Duration(seconds: 25);
+  static const Duration _preloadedFreshness = Duration(minutes: 30);
   static const Duration _songTransitionTimeout = Duration(seconds: 30);
   static const Duration _debounceInterval = Duration(milliseconds: 150);
   static const Duration _positionDataThreshold = Duration(milliseconds: 250);
@@ -288,7 +317,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
             _updatePlaybackState();
           },
           onError: (error, stackTrace) {
+            // Mid-Song-Streamfehler (z. B. WLAN aus/an): nicht nur
+            // loggen, sondern Recovery mit frischer URL anstossen.
             _logStreamError('Playback event stream error', error, stackTrace);
+            _onStreamError(error);
           },
         );
 
@@ -569,6 +601,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
             if (event.begin) {
               if (event.type != AudioInterruptionType.duck &&
                   _queueList.isNotEmpty) {
+                // Spielabsicht merken, damit nach der Unterbrechung
+                // fortgesetzt wird statt dauerhaft pausiert zu bleiben.
+                _interruptedWhilePlaying =
+                    _queuePlayWhenReady || audioPlayer.playing;
                 _queuePlayWhenReady = false;
                 if (_currentLoadingIndex >= 0) {
                   _scheduleResumeSave();
@@ -580,6 +616,29 @@ class MusifyAudioHandler extends BaseAudioHandler {
                 }
               }
             } else {
+              if (_interruptedWhilePlaying) {
+                _interruptedWhilePlaying = false;
+                _queuePlayWhenReady = true;
+                // just_audio setzt meist selbst fort; falls nicht
+                // (Quelle bereit, aber pausiert), hier nachhelfen.
+                if (audioPlayer.audioSource != null &&
+                    !audioPlayer.playing &&
+                    audioPlayer.processingState == ProcessingState.ready) {
+                  unawaited(
+                    audioPlayer.play().catchError((
+                      Object e,
+                      StackTrace stackTrace,
+                    ) {
+                      logger.log(
+                        'Error resuming after interruption',
+                        error: e,
+                        stackTrace: stackTrace,
+                      );
+                      _onStreamError(e);
+                    }),
+                  );
+                }
+              }
               _scheduleResumeSave();
             }
           },
@@ -591,6 +650,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
         session.becomingNoisyEventStream.listen(
           (_) {
             if (_queueList.isNotEmpty) {
+              // Kopfhoerer weg: bewusst NICHT automatisch fortsetzen.
+              _interruptedWhilePlaying = false;
               _queuePlayWhenReady = false;
               if (_currentLoadingIndex >= 0) {
                 _scheduleResumeSave();
@@ -667,6 +728,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   void _clearPendingResume() {
     _pendingResumePosition = null;
     _pendingResumeYtid = null;
+    _pendingRecoverySeek = false;
   }
 
   /// Resume-State komplett loeschen (leere Queue, C2).
@@ -893,16 +955,26 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
   }
 
+  // --- Equalizer -------------------------------------------------------
+  //
+  // The Android effect only exists once an audio source is loaded
+  // (ExoPlayer creates its audio session then), so `parameters` cannot
+  // be read before the first song. The persisted values in Hive /
+  // [equalizerEnabled] / [equalizerBandGains] are therefore the source
+  // of truth: every change is stored immediately (also with no song
+  // loaded and offline) and pushed onto the live effect whenever one
+  // is available, at the latest when playback starts.
+
   Future<bool> _ensureEqualizerConfigured({bool force = false}) async {
     if (_androidEqualizer == null) return false;
-    if (_equalizerInitialized) return true;
+    if (_equalizerInitialized && !_equalizerDirty) return true;
+
+    // Without a loaded source there is no audio session yet; asking
+    // the effect for its parameters would only hang until the timeout.
+    if (audioPlayer.audioSource == null) return false;
 
     final now = DateTime.now();
     if (!force && now.isBefore(_equalizerRetryNotBefore)) {
-      return false;
-    }
-
-    if (!force && audioPlayer.audioSource == null) {
       return false;
     }
 
@@ -928,19 +1000,33 @@ class MusifyAudioHandler extends BaseAudioHandler {
         const Duration(seconds: 3),
       );
 
-      final savedGains = equalizerBandGains.value;
-      if (savedGains.isNotEmpty) {
-        for (var i = 0; i < params.bands.length && i < savedGains.length; i++) {
-          final clamped = savedGains[i].clamp(
-            params.minDecibels,
-            params.maxDecibels,
-          );
-          await params.bands[i].setGain(clamped);
-        }
+      _cacheEqualizerBandMetadata(params);
+
+      // Normalize the persisted gains to the real band count/range
+      // (they may have been set against the fallback layout before
+      // the first song) and apply them all.
+      final gains = _normalizedEqualizerGains(
+        equalizerBandGains.value,
+        params.bands.length,
+        params.minDecibels,
+        params.maxDecibels,
+      );
+      if (!_equalizerGainsEqual(gains, equalizerBandGains.value)) {
+        _persistEqualizerGains(gains);
+      }
+      final generation = _equalizerGeneration;
+      final enabled = equalizerEnabled.value;
+      for (var i = 0; i < params.bands.length; i++) {
+        await params.bands[i].setGain(gains[i]);
       }
 
-      await equalizer.setEnabled(equalizerEnabled.value);
+      await equalizer.setEnabled(enabled);
       _equalizerInitialized = true;
+      // A change that landed while applying stays dirty and is
+      // pushed by the next _applyEqualizerIfPossible / playback start.
+      if (_equalizerGeneration == generation) {
+        _equalizerDirty = false;
+      }
       _equalizerRetryNotBefore = DateTime.fromMillisecondsSinceEpoch(0);
       return true;
     } catch (e, stackTrace) {
@@ -956,14 +1042,94 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
   }
 
+  void _cacheEqualizerBandMetadata(AndroidEqualizerParameters params) {
+    final metadata = EqualizerBandMetadata(
+      frequencies: params.bands.map((band) => band.centerFrequency).toList(),
+      minDecibels: params.minDecibels,
+      maxDecibels: params.maxDecibels,
+    );
+    final current = equalizerBandMetadata.value;
+    final unchanged =
+        current.minDecibels == metadata.minDecibels &&
+        current.maxDecibels == metadata.maxDecibels &&
+        current.frequencies.length == metadata.frequencies.length &&
+        List.generate(
+          metadata.frequencies.length,
+          (i) => current.frequencies[i] == metadata.frequencies[i],
+        ).every((equal) => equal);
+    if (unchanged) return;
+
+    equalizerBandMetadata.value = metadata;
+    unawaited(
+      addOrUpdateData<List<double>>(
+        'settings',
+        'equalizerBandFrequencies',
+        metadata.frequencies,
+      ),
+    );
+    unawaited(
+      addOrUpdateData<double>(
+        'settings',
+        'equalizerMinDecibels',
+        metadata.minDecibels,
+      ),
+    );
+    unawaited(
+      addOrUpdateData<double>(
+        'settings',
+        'equalizerMaxDecibels',
+        metadata.maxDecibels,
+      ),
+    );
+  }
+
+  List<double> _normalizedEqualizerGains(
+    List<double> gains,
+    int bandCount,
+    double minDecibels,
+    double maxDecibels,
+  ) {
+    return List<double>.generate(
+      bandCount,
+      (i) => (i < gains.length ? gains[i] : 0.0).clamp(
+        minDecibels,
+        maxDecibels,
+      ),
+    );
+  }
+
+  bool _equalizerGainsEqual(List<double> a, List<double> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  void _persistEqualizerGains(List<double> gains) {
+    equalizerBandGains.value = List<double>.of(gains);
+    _equalizerGeneration++;
+    unawaited(
+      addOrUpdateData<List<double>>('settings', 'equalizerBandGains', gains),
+    );
+  }
+
+  /// Live effect parameters, or null while no source is loaded. The UI
+  /// does not depend on this; it renders from the persisted values and
+  /// [equalizerBandMetadata] and only uses this to refresh the cached
+  /// band layout when a song is already playing.
   Future<AndroidEqualizerParameters?> getEqualizerParameters() async {
     final equalizer = _androidEqualizer;
-    if (equalizer == null) return null;
+    if (equalizer == null || audioPlayer.audioSource == null) return null;
 
-    final initialized = await _ensureEqualizerConfigured();
+    final initialized = await _ensureEqualizerConfigured(force: true);
     if (!initialized) return null;
     try {
-      return await equalizer.parameters.timeout(const Duration(seconds: 2));
+      final params = await equalizer.parameters.timeout(
+        const Duration(seconds: 2),
+      );
+      _cacheEqualizerBandMetadata(params);
+      return params;
     } catch (e, stackTrace) {
       logger.log(
         'Failed to get equalizer parameters',
@@ -975,77 +1141,58 @@ class MusifyAudioHandler extends BaseAudioHandler {
   }
 
   Future<void> setEqualizerEnabled(bool enabled) async {
-    final equalizer = _androidEqualizer;
-    if (equalizer == null) return;
-
-    final initialized = await _ensureEqualizerConfigured(force: true);
-    if (!initialized) return;
-    try {
-      await equalizer.setEnabled(enabled);
-      equalizerEnabled.value = enabled;
-      unawaited(addOrUpdateData<bool>('settings', 'equalizerEnabled', enabled));
-    } catch (e, stackTrace) {
-      logger.log(
-        'Failed to set equalizer enabled state',
-        error: e,
-        stackTrace: stackTrace,
-      );
-    }
+    // Persist first: toggling must work without a loaded song too.
+    equalizerEnabled.value = enabled;
+    _equalizerGeneration++;
+    unawaited(addOrUpdateData<bool>('settings', 'equalizerEnabled', enabled));
+    _equalizerDirty = true;
+    await _applyEqualizerIfPossible();
   }
 
   Future<void> setEqualizerBandGain(int index, double gain) async {
-    final equalizer = _androidEqualizer;
-    if (equalizer == null) return;
+    if (index < 0) return;
+    final metadata = equalizerBandMetadata.value;
+    final gains = _normalizedEqualizerGains(
+      equalizerBandGains.value,
+      index >= metadata.bandCount ? index + 1 : metadata.bandCount,
+      metadata.minDecibels,
+      metadata.maxDecibels,
+    );
+    gains[index] = gain.clamp(metadata.minDecibels, metadata.maxDecibels);
+    await setEqualizerBandGains(gains);
+  }
 
-    final initialized = await _ensureEqualizerConfigured(force: true);
-    if (!initialized) return;
-
-    try {
-      final params = await equalizer.parameters;
-      if (index < 0 || index >= params.bands.length) {
-        return;
-      }
-
-      final clamped = gain.clamp(params.minDecibels, params.maxDecibels);
-      await params.bands[index].setGain(clamped);
-
-      final gains = params.bands.map((band) => band.gain).toList();
-      equalizerBandGains.value = gains;
-      unawaited(
-        addOrUpdateData<List<double>>('settings', 'equalizerBandGains', gains),
-      );
-    } catch (e, stackTrace) {
-      logger.log(
-        'Failed to set equalizer band gain',
-        error: e,
-        stackTrace: stackTrace,
-      );
-    }
+  Future<void> setEqualizerBandGains(List<double> gains) async {
+    final metadata = equalizerBandMetadata.value;
+    _persistEqualizerGains(
+      _normalizedEqualizerGains(
+        gains,
+        metadata.bandCount,
+        metadata.minDecibels,
+        metadata.maxDecibels,
+      ),
+    );
+    _equalizerDirty = true;
+    await _applyEqualizerIfPossible();
   }
 
   Future<void> resetEqualizerBands() async {
-    final equalizer = _androidEqualizer;
-    if (equalizer == null) return;
+    await setEqualizerBandGains(
+      List<double>.filled(equalizerBandMetadata.value.bandCount, 0),
+    );
+  }
 
-    final initialized = await _ensureEqualizerConfigured(force: true);
-    if (!initialized) return;
-
-    try {
-      final params = await equalizer.parameters;
-      for (final band in params.bands) {
-        await band.setGain(0);
-      }
-      final gains = List<double>.filled(params.bands.length, 0);
-      equalizerBandGains.value = gains;
-      unawaited(
-        addOrUpdateData<List<double>>('settings', 'equalizerBandGains', gains),
-      );
-    } catch (e, stackTrace) {
-      logger.log(
-        'Failed to reset equalizer bands',
-        error: e,
-        stackTrace: stackTrace,
-      );
+  /// Pushes the persisted values onto the live effect if one exists;
+  /// otherwise they stay dirty and are applied on playback start.
+  Future<void> _applyEqualizerIfPossible() async {
+    if (_androidEqualizer == null || audioPlayer.audioSource == null) {
+      return;
+    }
+    await _ensureEqualizerConfigured(force: true);
+    if (_equalizerDirty) {
+      // A newer change arrived while the previous values were being
+      // applied; push once more so the live effect matches Hive.
+      await _ensureEqualizerConfigured(force: true);
     }
   }
 
@@ -1152,6 +1299,12 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   void _handleProcessingStateChange(ProcessingState state) {
     try {
+      if (state == ProcessingState.buffering) {
+        _startBufferingWatchdog();
+      } else {
+        _bufferingWatchdogTimer?.cancel();
+        _bufferingWatchdogTimer = null;
+      }
       if (state == ProcessingState.completed) {
         if (sleepTimerEndOfSong) {
           sleepTimerExpired = true;
@@ -1222,17 +1375,171 @@ class MusifyAudioHandler extends BaseAudioHandler {
           _queueList.isNotEmpty) ||
       playNextSongAutomatically.value;
 
+  void _cancelErrorRetryTimer() {
+    _errorRetryTimer?.cancel();
+    _errorRetryTimer = null;
+  }
+
+  bool get _errorHandlingScheduled => _errorRetryTimer?.isActive ?? false;
+
+  /// Plant eine Fehler-Aktion mit Guards gegen Nutzer-Eingriffe
+  /// (Skip/Pause/Stop/Queue-Replace) waehrend der Wartezeit.
+  void _scheduleErrorAction(Duration delay, void Function() action) {
+    _cancelErrorRetryTimer();
+    final generation = _queueGeneration;
+    final transition = _songTransitionCounter;
+    _errorRetryTimer = Timer(delay, () {
+      _errorRetryTimer = null;
+      // Kein Index-Vergleich: _playFromQueue stellt den Index nach
+      // einem Ladefehler auf den vorherigen Song zurueck, ein
+      // legitimer Retry wuerde sonst verworfen. Nutzer-Skips laufen
+      // ueber den Transition-Counter, Pause/Stop/Queue-Mutationen
+      // canceln den Timer explizit.
+      if (_restoreFailedPreserve ||
+          generation != _queueGeneration ||
+          transition != _songTransitionCounter) {
+        return;
+      }
+      action();
+    });
+  }
+
+  bool _isOnlineQueueSong(int index) {
+    if (index < 0 || index >= _queueList.length) return false;
+    if (offlineMode.value) return false;
+    return !isLocalSongId(_queueList[index]['ytid']);
+  }
+
+  /// Mid-Song-Streamfehler oder haengendes Buffering: aktuellen Song
+  /// an gleicher Position mit frischer Stream-URL neu laden (Backoff),
+  /// statt haengen zu bleiben oder die Queue durchzuskippen.
+  void _onStreamError(Object error, {bool immediate = false}) {
+    _lastError = error.toString();
+    if (_errorHandlingScheduled || _restoreFailedPreserve) return;
+    final index = _currentQueueIndex;
+    if (!_isOnlineQueueSong(index)) return;
+    // Nutzer hat pausiert/gestoppt: keine Auto-Recovery.
+    if (!_queuePlayWhenReady && !audioPlayer.playing) return;
+    // Ein anderer Song laedt gerade (Nutzer-Skip): dessen Ergebnis abwarten.
+    if (_currentLoadingIndex >= 0 && _currentLoadingIndex != index) return;
+
+    final now = DateTime.now();
+    if (_streamRecoveryIndex != index ||
+        _lastStreamRecoveryAt == null ||
+        now.difference(_lastStreamRecoveryAt!) >
+            const Duration(minutes: 3)) {
+      _streamRecoveryIndex = index;
+      _streamRecoveryAttempts = 0;
+    }
+    if (_streamRecoveryAttempts >= _maxStreamRecoveryAttempts) {
+      logger.log('Stream recovery exhausted for queue index $index');
+      _clearPendingResume();
+      _handlePlaybackError(failedIndex: index);
+      return;
+    }
+    _streamRecoveryAttempts++;
+    _lastStreamRecoveryAt = now;
+    // Position sichern: nach einem Fehler meldet der Player oft 0.
+    var capturedPosition = audioPlayer.position;
+    if (_pendingRecoverySeek &&
+        _pendingResumeYtid == _queueList[index]['ytid']?.toString() &&
+        _pendingResumePosition != null &&
+        _pendingResumePosition! > capturedPosition) {
+      capturedPosition = _pendingResumePosition!;
+    }
+    const backoffs = [2, 5, 10, 20, 30];
+    final delay = immediate
+        ? Duration.zero
+        : Duration(
+            seconds: backoffs[(_streamRecoveryAttempts - 1).clamp(
+              0,
+              backoffs.length - 1,
+            )],
+          );
+    logger.log(
+      'Stream error, recovery attempt $_streamRecoveryAttempts '
+      'for queue index $index in ${delay.inSeconds}s',
+      error: error,
+    );
+    _scheduleErrorAction(delay, () {
+      // ExoPlayer hat sich selbst erholt (kurzer WLAN-Aussetzer):
+      // nicht neu laden und keine Position verlieren.
+      if (audioPlayer.playing &&
+          audioPlayer.processingState == ProcessingState.ready) {
+        _lastError = null;
+        return;
+      }
+      if (!_queuePlayWhenReady) return;
+      unawaited(() async {
+        final ytid = _queueList[index]['ytid']?.toString();
+        if (ytid != null && ytid.isNotEmpty) {
+          await invalidateSongStreamCache(ytid);
+          rotateStreamClients();
+        }
+        if (capturedPosition > const Duration(seconds: 3)) {
+          _pendingResumePosition = capturedPosition;
+          _pendingResumeYtid = ytid;
+          _pendingRecoverySeek = true;
+        }
+        await _playFromQueue(
+          index,
+          playWhenReady: true,
+          isErrorRetry: true,
+        );
+      }());
+    });
+  }
+
+  /// Buffering ohne Fortschritt (toter Socket nach WLAN-Wechsel)
+  /// loest sonst nie einen Fehler aus und haengt endlos.
+  void _startBufferingWatchdog() {
+    _bufferingWatchdogTimer?.cancel();
+    _bufferingWatchdogTimer = Timer(_bufferingWatchdogTimeout, () {
+      _bufferingWatchdogTimer = null;
+      if (audioPlayer.processingState != ProcessingState.buffering) return;
+      // Lade-Transition hat eigenes Timeout + Retry-Logik.
+      if (_currentLoadingIndex >= 0) return;
+      if (!_queuePlayWhenReady) return;
+      logger.log('Buffering watchdog fired, recovering stream');
+      _onStreamError('Buffering watchdog timeout', immediate: true);
+    });
+  }
+
+  /// Oeffentlicher Recovery-Check, z. B. wenn die App wieder in den
+  /// Vordergrund kommt (Handy entsperrt, WLAN wieder da).
+  void recoverPlaybackIfStuck() {
+    if (_restoreInProgress || _restoreFailedPreserve) return;
+    if (_errorHandlingScheduled || _currentLoadingIndex >= 0) return;
+    if (!_queuePlayWhenReady) return;
+    if (!_isOnlineQueueSong(_currentQueueIndex)) return;
+    final state = audioPlayer.processingState;
+    final stuck =
+        state == ProcessingState.buffering ||
+        (state == ProcessingState.idle && audioPlayer.audioSource != null) ||
+        (_lastError != null && !audioPlayer.playing);
+    if (stuck) {
+      logger.log('recoverPlaybackIfStuck: state=$state, recovering');
+      _onStreamError('Stuck playback on resume', immediate: true);
+    }
+  }
+
   void _handlePlaybackError({int? failedIndex}) {
+    // Doppelmeldung (play()-Future + Event-Stream + Idle-Listener)
+    // darf nicht doppelt skippen/zaehlen.
+    if (_errorHandlingScheduled) return;
     // Fehlgeschlagener Restore: nicht zum naechsten Song springen
     // (Auto-Play trotz Pause, C1) und die gespeicherte Position in
     // Hive nicht ueberschreiben (C5). Pending leeren (C6), Queue
     // bleibt pausiert stehen, Play startet sie manuell.
+    // Recovery-Seeks sind davon ausgenommen, sonst wuerde ein
+    // fehlgeschlagener Recovery-Reload als Restore-Fehler enden.
     final failedYtid = (failedIndex != null &&
             failedIndex >= 0 &&
             failedIndex < _queueList.length)
         ? _queueList[failedIndex]['ytid']?.toString()
         : null;
-    if (_pendingResumePosition != null &&
+    if (!_pendingRecoverySeek &&
+        _pendingResumePosition != null &&
         _pendingResumeYtid != null &&
         (failedYtid == null || _pendingResumeYtid == failedYtid)) {
       _clearPendingResume();
@@ -1244,36 +1551,106 @@ class MusifyAudioHandler extends BaseAudioHandler {
       logger.log('Resume restore failed; keeping saved position');
       return;
     }
+    final retryIndex = failedIndex ?? _currentQueueIndex;
+    // Spielabsicht durchreichen: pausierte Wiederaufnahme darf
+    // beim Fehler-Skip nicht auto-playen (C1).
+    final playWhenReady = _queuePlayWhenReady;
+
+    // Fehlgeschlagener Recovery-Reload: zurueck in die Recovery-
+    // Schleife (Versuchs-Cap dort), nicht sofort skippen.
+    if (_pendingRecoverySeek &&
+        retryIndex == _streamRecoveryIndex &&
+        playWhenReady) {
+      _onStreamError(_lastError ?? 'Recovery reload failed');
+      return;
+    }
+
+    // Gleichen Song erst mit Backoff erneut versuchen: bei Netz-/
+    // Doze-Problemen ist der naechste Song genauso betroffen, und
+    // schnelles Durchskippen + Stop war der Bug "stopt nach ca.
+    // 3 Songs bei gesperrtem Handy".
+    if (_isOnlineQueueSong(retryIndex)) {
+      if (_sameSongRetryIndex != retryIndex) {
+        _sameSongRetryIndex = retryIndex;
+        _sameSongRetryCount = 0;
+      }
+      if (_sameSongRetryCount < _maxSameSongRetries) {
+        _sameSongRetryCount++;
+        _lastError = null;
+        final delay = Duration(seconds: _sameSongRetryCount == 1 ? 3 : 10);
+        logger.log(
+          'Retrying queue index $retryIndex '
+          '(attempt $_sameSongRetryCount) in ${delay.inSeconds}s',
+        );
+        _scheduleErrorAction(delay, () {
+          unawaited(
+            _playFromQueue(
+              retryIndex,
+              playWhenReady: playWhenReady,
+              isErrorRetry: true,
+            ),
+          );
+        });
+        return;
+      }
+    }
+    _sameSongRetryCount = 0;
+    _sameSongRetryIndex = -1;
+    _clearPendingResume();
+
     _consecutiveErrors++;
     logger.log(
       'Playback error occurred. Consecutive errors: $_consecutiveErrors',
       error: _lastError,
     );
+    _lastError = null;
 
     if (_consecutiveErrors >= _maxConsecutiveErrors) {
-      logger.log('Max consecutive errors reached. Stopping playback.');
-      unawaited(stop());
+      // Nicht stop(): das loescht Quelle/Foreground/Notification und
+      // die App wirkt kaputt. Pausiert stehen bleiben, Spielabsicht
+      // behalten und in groesseren Abstaenden erneut versuchen, bis
+      // das Netz zurueck ist (begrenzte Zyklen gegen Akkuverbrauch).
+      _giveUpRetryCycles++;
+      _updatePlaybackState(force: true);
+      if (!playWhenReady || _giveUpRetryCycles > _maxGiveUpRetryCycles) {
+        _queuePlayWhenReady = false;
+        logger.log('Max consecutive errors reached. Pausing in place.');
+        return;
+      }
+      logger.log(
+        'Max consecutive errors reached. Pausing, long retry '
+        'cycle $_giveUpRetryCycles in 45s.',
+      );
+      _scheduleErrorAction(const Duration(seconds: 45), () {
+        if (!_queuePlayWhenReady) return;
+        _consecutiveErrors = 0;
+        final target =
+            retryIndex >= 0 && retryIndex < _queueList.length
+            ? retryIndex
+            : _currentQueueIndex;
+        if (target < 0 || target >= _queueList.length) return;
+        unawaited(
+          _playFromQueue(target, playWhenReady: true, isErrorRetry: true),
+        );
+      });
       return;
     }
 
-    final retryIndex = failedIndex ?? _currentQueueIndex;
     if (_canRetryPlayback(retryIndex)) {
-      final previousIndex = _currentQueueIndex;
-      final transition = _songTransitionCounter;
-      // Spielabsicht durchreichen: pausierte Wiederaufnahme darf
-      // beim Fehler-Skip nicht auto-playen (C1).
-      final playWhenReady = _queuePlayWhenReady;
-      final generation = _queueGeneration;
-      Future.delayed(_errorRetryDelay, () {
-        if (!_restoreFailedPreserve &&
-            generation == _queueGeneration &&
-            _currentQueueIndex == previousIndex &&
-            _songTransitionCounter == transition) {
-          _skipToNextFrom(retryIndex, playWhenReady: playWhenReady);
-        }
+      _scheduleErrorAction(_errorRetryDelay, () {
+        unawaited(
+          _skipToNextFrom(
+            retryIndex,
+            playWhenReady: playWhenReady,
+            isErrorRetry: true,
+          ),
+        );
       });
     } else {
-      _lastError = null;
+      // Letzter Song fehlgeschlagen: pausiert stehen bleiben, Play
+      // laedt ihn erneut (siehe play()-Idle-Handling).
+      _queuePlayWhenReady = false;
+      _updatePlaybackState(force: true);
     }
   }
 
@@ -1469,8 +1846,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
             .where((ytid) => ytid != null)
             .toSet();
 
-        _preloadedYtIds.removeWhere((ytid) => !queueYtIds.contains(ytid));
-        _preloadingYtIds.removeWhere((ytid) => !queueYtIds.contains(ytid));
+        _preloadedAt.removeWhere((ytid, _) => !queueYtIds.contains(ytid));
+        // _preloadingYtIds nicht anfassen: laufende Preloads wuerden
+        // sonst doppelt gestartet und der Zaehler verfaelscht.
       } catch (e, stackTrace) {
         logger.log(
           'Error cleaning up preloaded songs',
@@ -1606,6 +1984,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
   Future<void> removeFromQueue(int index) async {
     try {
       if (index < 0 || index >= _queueList.length) return;
+      // Indizes verschieben sich: geplante Fehler-Aktion waere falsch.
+      if (index <= _currentQueueIndex) _cancelErrorRetryTimer();
 
       final removedSong = _queueList[index];
       if (_pendingResumeYtid != null &&
@@ -1653,6 +2033,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   }
 
   void _moveQueueEntry(int oldIndex, int newIndex) {
+    _cancelErrorRetryTimer();
     final song = _queueList.removeAt(oldIndex);
     _queueList.insert(newIndex, song);
     _currentQueueIndex = indexAfterQueueReorder(
@@ -1707,6 +2088,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   void clearQueue() {
     try {
+      _cancelErrorRetryTimer();
       _queueGeneration++;
       _resumeRestoreAttempted = true;
       _clearPendingResume();
@@ -1807,10 +2189,31 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
   }
 
-  Future<void> _playFromQueue(int index, {bool playWhenReady = true}) async {
+  Future<void> _playFromQueue(
+    int index, {
+    bool playWhenReady = true,
+    bool isErrorRetry = false,
+  }) async {
     if (index < 0 || index >= _queueList.length) {
       logger.log('Invalid queue index: $index');
       return;
+    }
+    if (!isErrorRetry) {
+      // Nutzer-/Completion-getriebener Wechsel macht geplante
+      // Fehler-Aktionen und Zaehler des alten Songs obsolet.
+      _cancelErrorRetryTimer();
+      _bufferingWatchdogTimer?.cancel();
+      _bufferingWatchdogTimer = null;
+      _sameSongRetryCount = 0;
+      _sameSongRetryIndex = -1;
+      _giveUpRetryCycles = 0;
+      // Expliziter Start superseded einen fehlgeschlagenen Restore,
+      // sonst wuerden Fehler-Timer am Preserve-Guard verpuffen.
+      _restoreFailedPreserve = false;
+      if (index != _streamRecoveryIndex) {
+        _streamRecoveryAttempts = 0;
+        _streamRecoveryIndex = -1;
+      }
     }
 
     // If already loading any song, skip the request
@@ -1871,6 +2274,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
       if (currentTransitionId == _currentLoadingTransitionId) {
         if (success) {
           _consecutiveErrors = 0;
+          _sameSongRetryCount = 0;
+          _sameSongRetryIndex = -1;
+          _giveUpRetryCycles = 0;
+          _lastError = null;
           _restoreFailedPreserve = false;
           _scheduleResumeSave();
           _preloadUpcomingSongs();
@@ -1930,10 +2337,14 @@ class MusifyAudioHandler extends BaseAudioHandler {
             final nextSong = _queueList[nextIndex];
             final ytid = nextSong['ytid'];
 
+            final preloadedAt = ytid == null ? null : _preloadedAt[ytid];
+            final preloadFresh =
+                preloadedAt != null &&
+                DateTime.now().difference(preloadedAt) < _preloadedFreshness;
             if (ytid != null &&
                 !isLocalSongId(ytid) &&
                 !isSongAlreadyOffline(ytid) &&
-                !_preloadedYtIds.contains(ytid) &&
+                !preloadFresh &&
                 !_preloadingYtIds.contains(ytid)) {
               songsToPreload.add(nextSong);
             }
@@ -1953,8 +2364,12 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   Future<void> _preloadSongsSequentially(List<Map> songsToPreload) async {
     for (final song in songsToPreload) {
-      while (_activePreloadCount >= _maxConcurrentPreloads) {
+      // Kein endloses Warten, falls der Zaehler je leakt.
+      var waited = Duration.zero;
+      while (_activePreloadCount >= _maxConcurrentPreloads &&
+          waited < const Duration(seconds: 30)) {
         await Future.delayed(const Duration(milliseconds: 100));
+        waited += const Duration(milliseconds: 100);
       }
 
       final ytid = song['ytid'];
@@ -1983,7 +2398,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         // fetchSongStreamUrl handles caching, freshness checks, and validation
         preloadUrl = await fetchSongStreamUrl(ytid, nextSong['isLive'] ?? false)
             .timeout(
-              const Duration(seconds: 8),
+              const Duration(seconds: 20),
               onTimeout: () {
                 logger.log('Preload timeout for song $ytid');
                 return null;
@@ -2002,7 +2417,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _activePreloadCount--;
       }
       if (preloadUrl != null && preloadUrl.isNotEmpty) {
-        _preloadedYtIds.add(ytid);
+        _preloadedAt[ytid.toString()] = DateTime.now();
       }
     }
   }
@@ -2275,10 +2690,21 @@ class MusifyAudioHandler extends BaseAudioHandler {
       return;
     }
     _queuePlayWhenReady = true;
+    // Manuelles Play bricht geplante Fehler-Wartezeiten ab und
+    // versucht sofort, statt bis zum Backoff-Ablauf zu haengen.
+    _cancelErrorRetryTimer();
+    _giveUpRetryCycles = 0;
+    _sameSongRetryCount = 0;
+    _sameSongRetryIndex = -1;
     try {
-      if (audioPlayer.audioSource == null) {
-        // Queue vorhanden (z. B. fehlgeschlagener Restore): diese
-        // Queue am aktuellen Index starten statt Einzel-Song (C7).
+      final playerState = audioPlayer.processingState;
+      if (audioPlayer.audioSource == null ||
+          playerState == ProcessingState.idle ||
+          playerState == ProcessingState.completed) {
+        // Keine Quelle, Fehler-Idle (z. B. nach Netzabbruch) oder
+        // Songende: Queue am aktuellen Index frisch laden, sonst
+        // waere play() auf der toten Quelle ein No-Op und die App
+        // bliebe im kaputten Zustand haengen.
         if (_hasCurrentQueueIndex) {
           await _playFromQueue(_currentQueueIndex, playWhenReady: true);
           return;
@@ -2289,6 +2715,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           return;
         }
       }
+      unawaited(_ensureEqualizerConfigured(force: true));
       // Do NOT await play(): its future only completes when playback pauses/
       // stops/finishes (just_audio semantics), which would defer the resume
       // below until the song ended - losing the whole session.
@@ -2299,7 +2726,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
             error: e,
             stackTrace: stackTrace,
           );
-          _lastError = e.toString();
+          // Mid-Song-Fehler: Recovery statt nur _lastError setzen.
+          _onStreamError(e);
         }),
       );
       if (audioPlayer.processingState == ProcessingState.ready) {
@@ -2317,6 +2745,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
     // Spielabsicht immer merken, auch waehrend ein Song laedt und
     // auf Mobilgeraeten: der Ladeabschluss respektiert sie (C1).
     _queuePlayWhenReady = false;
+    _interruptedWhilePlaying = false;
+    _cancelErrorRetryTimer();
+    _bufferingWatchdogTimer?.cancel();
+    _bufferingWatchdogTimer = null;
     if (_restoreInProgress) _restoreIntentOverride = false;
     try {
       listeningStatsService.recordListeningSessionProgress(
@@ -2353,6 +2785,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     // gesicherten Stand nach dem Stop mit Position 0 (C3).
     _resumeSaveTimer?.cancel();
     _resumeSaveTimer = null;
+    _queuePlayWhenReady = false;
     _queueGeneration++;
     _resumeRestoreAttempted = true;
     // Zustand vor dem Stop sichern. Nur beim Schliessen der App
@@ -2372,6 +2805,15 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _preservePlayingOnStop = false;
     _debounceTimer?.cancel();
     _preloadTimer?.cancel();
+    _cancelErrorRetryTimer();
+    _bufferingWatchdogTimer?.cancel();
+    _bufferingWatchdogTimer = null;
+    _sameSongRetryCount = 0;
+    _sameSongRetryIndex = -1;
+    _streamRecoveryAttempts = 0;
+    _streamRecoveryIndex = -1;
+    _giveUpRetryCycles = 0;
+    _interruptedWhilePlaying = false;
     _completionEventPending = false;
     _currentLoadingIndex = -1;
     _currentLoadingTransitionId = -1;
@@ -2404,7 +2846,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   void _resetPreloadingState() {
     _activePreloadCount = 0;
     _preloadingYtIds.clear();
-    _preloadedYtIds.clear();
+    _preloadedAt.clear();
   }
 
   @override
@@ -2631,8 +3073,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
         'Offline file missing for ${songData['ytid']}, switching to online',
       );
 
-      final onlineUrl = await fetchSongStreamUrl(
-        songData['ytid'],
+      final onlineUrl = await _fetchStreamUrlWithTimeout(
+        songData['ytid'].toString(),
         songData['isLive'] ?? false,
       );
 
@@ -2647,12 +3089,33 @@ class MusifyAudioHandler extends BaseAudioHandler {
     return _PlaybackSource(songUrl: songUrl, isOffline: isOffline);
   }
 
+  /// Stream-URL mit hartem Timeout: ohne ihn kann ein Manifest-Fetch
+  /// bei Netzwechsel/Doze minutenlang haengen und die Transition
+  /// (inkl. _currentLoadingIndex) blockieren. Der underlying Fetch
+  /// laeuft weiter und fuellt ggf. noch den Cache fuer den Retry.
+  Future<String?> _fetchStreamUrlWithTimeout(
+    String songId,
+    bool isLive,
+  ) async {
+    try {
+      return await fetchSongStreamUrl(songId, isLive).timeout(
+        _streamUrlFetchTimeout,
+      );
+    } on TimeoutException {
+      logger.log('Stream URL fetch timed out for $songId');
+      return null;
+    }
+  }
+
   Future<String?> _getPlaybackUrl(Map song, bool isOffline) async {
     if (isOffline) {
       return _getOfflineSongUrl(song);
     }
 
-    return fetchSongStreamUrl(song['ytid'], song['isLive'] ?? false);
+    return _fetchStreamUrlWithTimeout(
+      song['ytid'].toString(),
+      song['isLive'] ?? false,
+    );
   }
 
   Future<String?> _getOfflineSongUrl(Map song) async {
@@ -2721,6 +3184,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
         return false;
       }
 
+      // A source is loaded now, so the Android audio session exists:
+      // push the persisted equalizer values onto the live effect.
+      unawaited(_ensureEqualizerConfigured(force: true));
+
       // Wiederaufnahme: gespeicherte Position vor dem Play anspringen,
       // nur für genau den wiederhergestellten Song.
       final pendingPosition = _pendingResumePosition;
@@ -2784,7 +3251,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
               error: e,
               stackTrace: stackTrace,
             );
-            _lastError = e.toString();
+            _onStreamError(e);
           }),
         );
       unawaited(updateRecentlyPlayed(song['ytid'], songFallback: song));
@@ -2864,7 +3331,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
       rotateStreamClients();
     }
 
-    final freshUrl = await fetchSongStreamUrl(songId, song['isLive'] ?? false);
+    final freshUrl = await _fetchStreamUrlWithTimeout(
+      songId,
+      song['isLive'] ?? false,
+    );
     if (freshUrl == null || freshUrl.isEmpty) return false;
 
     final freshSource = await buildAudioSource(song, freshUrl, false);
@@ -2992,7 +3462,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
     String songId,
   ) async {
     try {
-      final segments = await getSkipSegments(songId);
+      final segments = await getSkipSegments(songId).timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => <Map<String, int>>[],
+      );
       if (segments.isEmpty) return null;
       return _buildSkippedAudioSource(audioSource, segments);
     } catch (e, stackTrace) {
@@ -3061,13 +3534,25 @@ class MusifyAudioHandler extends BaseAudioHandler {
     await _skipToNextFrom(_currentQueueIndex, playWhenReady: playWhenReady);
   }
 
-  Future<void> _skipToNextFrom(int index, {bool playWhenReady = true}) async {
+  Future<void> _skipToNextFrom(
+    int index, {
+    bool playWhenReady = true,
+    bool isErrorRetry = false,
+  }) async {
     try {
       if (index < _queueList.length - 1) {
-        await _playFromQueue(index + 1, playWhenReady: playWhenReady);
+        await _playFromQueue(
+          index + 1,
+          playWhenReady: playWhenReady,
+          isErrorRetry: isErrorRetry,
+        );
       } else if (repeatNotifier.value == AudioServiceRepeatMode.all &&
           _queueList.isNotEmpty) {
-        await _playFromQueue(0, playWhenReady: playWhenReady);
+        await _playFromQueue(
+          0,
+          playWhenReady: playWhenReady,
+          isErrorRetry: isErrorRetry,
+        );
       } else if (playNextSongAutomatically.value &&
           _currentLoadingIndex == -1) {
         // At end of queue with auto-play enabled - trigger background fetch
@@ -3144,6 +3629,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
       _scheduleResumeSave();
     } catch (e, stackTrace) {
       logger.log('Error playing again', error: e, stackTrace: stackTrace);
+      _onStreamError(e);
     }
   }
 
@@ -3165,6 +3651,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     List<Map> unplayedManualSongs,
     Set<String> manualSongIds,
   ) {
+    _cancelErrorRetryTimer();
     final currentSong = _queueList[_currentQueueIndex];
     final shuffledQueue = shuffleQueueOrder(
       songs: _queueList,
@@ -3188,6 +3675,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _currentQueueIndex < 0 ||
         _currentQueueIndex >= _queueList.length)
       return;
+    _cancelErrorRetryTimer();
 
     final currentSong = _queueList[_currentQueueIndex];
     final restoredQueue = restoreQueueOrder(

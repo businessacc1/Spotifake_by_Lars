@@ -32,6 +32,8 @@ PersistentBottomSheetController? showCustomBottomSheet(
 
   final controller = showBottomSheet(
     enableDrag: true,
+    // Deckende Volltonfarbe, nie transparent.
+    backgroundColor: colorScheme.surfaceContainerLow,
     context: context,
     builder: (context) => Container(
       decoration: BoxDecoration(

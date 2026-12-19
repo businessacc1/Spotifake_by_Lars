@@ -38,6 +38,10 @@ void main() {
     expect(summary.totalSeconds, 9000);
     expect(summary.totalMinutes, 150);
     expect(summary.topMonth, 2);
+    // Monthly minutes for the spline: Jan 50, Feb 100, rest 0.
+    expect(summary.monthlyMinutes, [
+      50, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
     expect(summary.topSongs.map((s) => s.song['ytid']), ['a', 'b', 'c']);
     expect(summary.topSongs.first.plays, 7);
     // Artist names are merged case-insensitively; Alpha has 7 plays to 6.

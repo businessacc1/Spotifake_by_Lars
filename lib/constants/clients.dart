@@ -30,11 +30,16 @@ Future<StreamManifest> getManifestWithFallback(
     for (var i = 0; i < fallbackClients.length; i++)
       fallbackClients[(_clientRotation + i) % fallbackClients.length],
   ];
+  // Gesamt-Deadline ueber alle Clients, sonst summieren sich die
+  // Einzel-Timeouts bei totem Netz auf Minuten.
+  final deadline = DateTime.now().add(const Duration(seconds: 30));
   for (final client in orderedClients) {
+    final remaining = deadline.difference(DateTime.now());
+    if (remaining < const Duration(seconds: 2)) break;
     try {
       final manifest = await yt.videos.streams
           .getManifest(songId, ytClients: [client])
-          .timeout(timeout);
+          .timeout(remaining < timeout ? remaining : timeout);
       if (manifest.audioOnly.isEmpty) {
         throw VideoUnavailableException('No audio streams for "$songId"');
       }

@@ -30,18 +30,33 @@ void main() {
     });
   });
 
-  group('sortSongsNewestFirst', () {
-    test('puts the last appended song first and keeps the input intact', () {
+  group('sortSongsByDuration', () {
+    test('sorts shortest first across stored formats, input intact', () {
       final songs = [
-        {'ytid': '1'},
-        {'ytid': '2'},
+        {'ytid': '1', 'duration': 200},
+        {'ytid': '2', 'duration': '1:30'},
+        {'ytid': '3', 'duration': '90'},
+        {'ytid': '4', 'duration': const Duration(minutes: 5)},
       ];
 
-      final sorted = sortSongsNewestFirst(songs);
-      songs.add({'ytid': '3'});
+      final sorted = sortSongsByDuration(songs);
 
-      expect(sorted.map((s) => s['ytid']), ['2', '1']);
-      expect(sortSongsNewestFirst(songs).first['ytid'], '3');
+      // 90s tie ('2' before '3') keeps input order.
+      expect(sorted.map((s) => s['ytid']), ['2', '3', '1', '4']);
+      expect(songs.map((s) => s['ytid']), ['1', '2', '3', '4']);
+    });
+
+    test('puts unknown durations last, stable among themselves', () {
+      final songs = [
+        {'ytid': '1'},
+        {'ytid': '2', 'duration': 60},
+        {'ytid': '3', 'duration': 0},
+        {'ytid': '4', 'duration': 'bogus'},
+      ];
+
+      final sorted = sortSongsByDuration(songs);
+
+      expect(sorted.map((s) => s['ytid']), ['2', '1', '3', '4']);
     });
   });
 

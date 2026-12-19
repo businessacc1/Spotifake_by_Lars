@@ -66,7 +66,8 @@ void showCreatePlaylistDialog(
           return GlassAlertDialog(
             icon: LiquidGlassContainer(
               radius: 28,
-              opacity: 0.08,
+              color: colorScheme.surfaceContainerHigh,
+              opacity: 1.0,
               padding: const EdgeInsets.all(16),
               child: Icon(
                 FluentIcons.add_24_filled,
@@ -82,7 +83,8 @@ void showCreatePlaylistDialog(
                   if (songToAdd == null && songsToAdd == null)
                     LiquidGlassContainer(
                       radius: 16,
-                      opacity: 0.06,
+                      color: colorScheme.surfaceContainerHigh,
+                      opacity: 1.0,
                       padding: const EdgeInsets.all(4),
                       child: Row(
                         children: [
@@ -104,7 +106,7 @@ void showCreatePlaylistDialog(
                                 ),
                                 decoration: BoxDecoration(
                                   color: isYouTubeMode
-                                      ? colorScheme.primaryContainer
+                                      ? accentGreen
                                       : Colors.transparent,
                                   borderRadius: BorderRadius.circular(12),
                                 ),
@@ -533,7 +535,8 @@ Widget _playlistArtworkLeading(dynamic playlist) {
     width: 44,
     height: 44,
     decoration: BoxDecoration(
-      color: accentGreen.withValues(alpha: 0.15),
+      // Deckende Volltonfarbe (surfaceContainerHigh dunkel).
+      color: const Color(0xFF2A2A3A),
       borderRadius: BorderRadius.circular(12),
     ),
     child: const Icon(

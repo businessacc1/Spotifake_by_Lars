@@ -29,6 +29,7 @@ import 'package:musify/theme/app_colors.dart' hide deepDark, ultraDarkElevated, 
 import 'package:musify/main.dart';
 import 'package:musify/models/position_data.dart';
 import 'package:musify/screens/now_playing_page.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/theme/app_typography.dart';
 import 'package:musify/widgets/marquee.dart';
 import 'package:musify/widgets/song_artwork.dart';
@@ -199,7 +200,11 @@ class _MiniPlayerBodyState extends State<_MiniPlayerBody> {
             children: [
               _Artwork(metadata: metadata),
               Expanded(
-                child: AnimatedSwitcher(
+                // Displayed name follows a rename immediately; the
+                // MediaItem itself is unchanged.
+                child: ValueListenableBuilder(
+                  valueListenable: songNameOverrides,
+                  builder: (_, __, ___) => AnimatedSwitcher(
                   duration: const Duration(milliseconds: 300),
                   switchInCurve: Curves.easeIn,
                   switchOutCurve: Curves.easeOut,
@@ -210,9 +215,19 @@ class _MiniPlayerBodyState extends State<_MiniPlayerBody> {
                   transitionBuilder: (child, animation) =>
                       FadeTransition(opacity: animation, child: child),
                   child: _Metadata(
-                    key: ValueKey(metadata.id),
-                    title: metadata.title,
-                    artist: metadata.artist,
+                    key: ValueKey(
+                      '${metadata.id}_'
+                      '${displaySongTitle(metadata.extras?['ytid'], metadata.title)}',
+                    ),
+                    title: displaySongTitle(
+                      metadata.extras?['ytid'],
+                      metadata.title,
+                    ),
+                    artist: displaySongArtist(
+                      metadata.extras?['ytid'],
+                      metadata.artist ?? '',
+                    ),
+                  ),
                   ),
                 ),
               ),

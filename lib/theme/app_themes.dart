@@ -19,10 +19,8 @@
  *     please visit: https://github.com/gokadzev/Musify
  */
 
-import 'dart:ui' as ui;
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:musify/services/settings_manager.dart';
 import 'package:musify/theme/app_typography.dart';
 
 // 🎨 Spotifree Liquid Glass Redesign Theme v4.0.0
@@ -60,7 +58,6 @@ Brightness getBrightnessFromThemeMode(ThemeMode themeMode) {
 
 /// Pure black für dunkle Modi - verwendet wenn das Theme komplett dunkel ist
 const bool isPureBlack = true;
-const Color _pureBlackContainer = Color(0xFF000000);
 
 // Schriftarten: siehe AppType in app_typography.dart (eine Quelle fuer
 // die ganze App; ohne gebuendelte Font-Dateien Systemschrift-Fallback).
@@ -244,6 +241,14 @@ ThemeData getAppTheme(ColorScheme colorScheme) {
       ? effectiveColorScheme.surfaceContainerLow
       : ultraDarkElevated;
 
+  // Pop-up-Oberflaeche (Dialoge, Bottom Sheets, Snackbars/Toasts,
+  // Popup-Menues, Tooltips): immer komplett deckende Volltonfarbe,
+  // nie Glas/Alpha, damit Text ueber jedem Inhalt lesbar bleibt.
+  // surfaceContainerLow ist im Liquid-Glass-Scheme deckend
+  // (dunkel: ultraDarkElevated, hell: 0xFFF5F5F5).
+  final popupSurfaceColor = effectiveColorScheme.surfaceContainerLow;
+  final popupOnSurfaceColor = effectiveColorScheme.onSurface;
+
   return ThemeData(
     scaffoldBackgroundColor: bgColor,
     colorScheme: effectiveColorScheme,
@@ -294,9 +299,15 @@ ThemeData getAppTheme(ColorScheme colorScheme) {
       thumbSize: WidgetStateProperty.all(const Size(6, 30)),
     ),
     bottomSheetTheme: base.bottomSheetTheme.copyWith(
-      backgroundColor: isLight
-          ? effectiveColorScheme.surfaceContainerLow
-          : ultraDarkElevated,
+      backgroundColor: popupSurfaceColor,
+      modalBackgroundColor: popupSurfaceColor,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      modalElevation: 8,
+      dragHandleColor: effectiveColorScheme.onSurfaceVariant,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
     ),
     inputDecorationTheme: base.inputDecorationTheme.copyWith(
       filled: true,
@@ -343,9 +354,9 @@ ThemeData getAppTheme(ColorScheme colorScheme) {
           ),
     ),
     dialogTheme: base.dialogTheme.copyWith(
-      backgroundColor: isLight
-          ? effectiveColorScheme.surfaceContainerLow
-          : ultraDarkElevated,
+      backgroundColor: popupSurfaceColor,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
       titleTextStyle: AppType.titleMedium.copyWith(
         color: effectiveColorScheme.onSurface,
@@ -464,22 +475,53 @@ ThemeData getAppTheme(ColorScheme colorScheme) {
     ),
     popupMenuTheme: base.popupMenuTheme.copyWith(
       textStyle: AppType.body.copyWith(
-        color: effectiveColorScheme.onSurface,
+        color: popupOnSurfaceColor,
       ),
-      color: isLight
-          ? colorScheme.surfaceContainerLow
-          : (isPureBlack ? _pureBlackContainer : null),
+      labelTextStyle: WidgetStatePropertyAll(
+        AppType.body.copyWith(color: popupOnSurfaceColor),
+      ),
+      iconColor: effectiveColorScheme.primary,
+      // Deckend und passend zur Textfarbe (vorher: hell das
+      // Original-Scheme, dunkel Pure-Black, Text aber immer
+      // onSurface des Liquid-Glass-Schemes).
+      color: popupSurfaceColor,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ),
+    // Menues (MenuAnchor/DropdownMenu) und Tooltips ebenfalls
+    // deckend, falls sie irgendwo zum Einsatz kommen.
+    menuTheme: MenuThemeData(
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(popupSurfaceColor),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        elevation: const WidgetStatePropertyAll(8),
+      ),
+    ),
+    tooltipTheme: TooltipThemeData(
+      decoration: BoxDecoration(
+        color: popupSurfaceColor,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: effectiveColorScheme.outlineVariant),
+      ),
+      textStyle: AppType.bodySmall.copyWith(color: popupOnSurfaceColor),
+    ),
+    bannerTheme: MaterialBannerThemeData(
+      backgroundColor: popupSurfaceColor,
+      surfaceTintColor: Colors.transparent,
+      contentTextStyle: AppType.body.copyWith(color: popupOnSurfaceColor),
     ),
     dividerTheme: base.dividerTheme.copyWith(
       color: effectiveColorScheme.outlineVariant,
       thickness: 1,
     ),
     snackBarTheme: SnackBarThemeData(
-      backgroundColor: effectiveColorScheme.secondaryContainer,
-      closeIconColor: effectiveColorScheme.onSecondaryContainer,
+      // Deckende Volltonfarbe statt secondaryContainer (im dunklen
+      // Scheme warmAmber mit Alpha 0.3, also durchscheinend).
+      backgroundColor: popupSurfaceColor,
+      closeIconColor: popupOnSurfaceColor,
       contentTextStyle: AppType.body.copyWith(
-        color: effectiveColorScheme.onSecondaryContainer,
+        color: popupOnSurfaceColor,
         fontWeight: FontWeight.w500,
       ),
       behavior: SnackBarBehavior.floating,
@@ -487,11 +529,12 @@ ThemeData getAppTheme(ColorScheme colorScheme) {
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(
           color: effectiveColorScheme.outlineVariant,
-          width: 0.2,
+          width: 1,
         ),
       ),
-      elevation: 0,
-      actionTextColor: effectiveColorScheme.secondary,
+      elevation: 8,
+      actionTextColor: effectiveColorScheme.primary,
+      actionBackgroundColor: Colors.transparent,
     ),
     visualDensity: VisualDensity.adaptivePlatformDensity,
     useMaterial3: true,

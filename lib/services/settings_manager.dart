@@ -30,10 +30,6 @@ import 'package:musify/services/local_files_service.dart';
 
 // Preferences
 
-final shouldWeCheckUpdates = ValueNotifier<bool?>(
-  Hive.box('settings').get('shouldWeCheckUpdates', defaultValue: null),
-);
-
 final playNextSongAutomatically = ValueNotifier<bool>(
   Hive.box('settings').get('playNextSongAutomatically', defaultValue: true),
 );
@@ -93,6 +89,64 @@ final equalizerEnabled = ValueNotifier<bool>(
 
 final equalizerBandGains = ValueNotifier<List<double>>(_readEqualizerGains());
 
+/// Band layout (center frequencies + dB range) of the device equalizer.
+///
+/// The live Android effect only reports this once an audio source is
+/// loaded, so the layout is cached in Hive the first time it is known.
+/// Until then [fallback] (the typical 5-band Android layout) is assumed,
+/// which keeps the sliders usable before any song has played; the real
+/// layout replaces it on playback and the UI adapts via the notifier.
+class EqualizerBandMetadata {
+  const EqualizerBandMetadata({
+    required this.frequencies,
+    required this.minDecibels,
+    required this.maxDecibels,
+  });
+
+  final List<double> frequencies;
+  final double minDecibels;
+  final double maxDecibels;
+
+  int get bandCount => frequencies.length;
+
+  static const fallback = EqualizerBandMetadata(
+    frequencies: [60, 230, 910, 3600, 14000],
+    minDecibels: -15,
+    maxDecibels: 15,
+  );
+}
+
+EqualizerBandMetadata _readEqualizerBandMetadata() {
+  final settings = Hive.box('settings');
+  final rawFrequencies = settings.get(
+    'equalizerBandFrequencies',
+    defaultValue: const <dynamic>[],
+  );
+  final minDecibels = settings.get('equalizerMinDecibels');
+  final maxDecibels = settings.get('equalizerMaxDecibels');
+
+  if (rawFrequencies is List &&
+      rawFrequencies.isNotEmpty &&
+      rawFrequencies.every((value) => value is num && value > 0) &&
+      minDecibels is num &&
+      maxDecibels is num &&
+      maxDecibels > minDecibels) {
+    return EqualizerBandMetadata(
+      frequencies: rawFrequencies
+          .map((value) => (value as num).toDouble())
+          .toList(),
+      minDecibels: minDecibels.toDouble(),
+      maxDecibels: maxDecibels.toDouble(),
+    );
+  }
+
+  return EqualizerBandMetadata.fallback;
+}
+
+final equalizerBandMetadata = ValueNotifier<EqualizerBandMetadata>(
+  _readEqualizerBandMetadata(),
+);
+
 // Crossfade settings: duration in seconds (0 = disabled).
 final crossfadeEnabled = ValueNotifier<bool>(
   Hive.box('settings').get('crossfadeEnabled', defaultValue: false),
@@ -112,6 +166,21 @@ final preloadCount = ValueNotifier<int>(
 // Startseite abspielt. null = noch keine gewaehlt.
 final sportPlaylistId = ValueNotifier<String?>(
   Hive.box('settings').get('sportPlaylistId')?.toString(),
+);
+
+// Sport-Modus: App, die nach dem Playlist-Start geoeffnet wird
+// (v5.3.0 Punkt 15). Preset-ID aus sportAppOptions (sport_mode.dart),
+// 'none' = keine App, 'custom' = eigene Eingabe unten.
+// Standard bleibt Strava wie bisher.
+final sportAppId = ValueNotifier<String>(
+  Hive.box('settings').get('sportAppId', defaultValue: 'strava')?.toString() ??
+      'strava',
+);
+
+// Eigene Sport-App: Deep-Link-URL (mit ://) oder Android-Paketname.
+final sportAppCustom = ValueNotifier<String>(
+  Hive.box('settings').get('sportAppCustom', defaultValue: '')?.toString() ??
+      '',
 );
 
 // Battery saver: reduces background activity and prefers pure-black UI
@@ -181,10 +250,6 @@ DateTime? _readDateTimeSetting(String key) =>
 void reloadSettingsFromStorage() {
   final settings = Hive.box('settings');
 
-  shouldWeCheckUpdates.value = settings.get(
-    'shouldWeCheckUpdates',
-    defaultValue: null,
-  );
   playNextSongAutomatically.value = settings.get(
     'playNextSongAutomatically',
     defaultValue: false,
@@ -220,6 +285,7 @@ void reloadSettingsFromStorage() {
     defaultValue: false,
   );
   equalizerBandGains.value = _readEqualizerGains();
+  equalizerBandMetadata.value = _readEqualizerBandMetadata();
   crossfadeEnabled.value = settings.get(
     'crossfadeEnabled',
     defaultValue: false,
@@ -234,6 +300,11 @@ void reloadSettingsFromStorage() {
     defaultValue: false,
   );
   sportPlaylistId.value = settings.get('sportPlaylistId')?.toString();
+  sportAppId.value =
+      settings.get('sportAppId', defaultValue: 'strava')?.toString() ??
+      'strava';
+  sportAppCustom.value =
+      settings.get('sportAppCustom', defaultValue: '')?.toString() ?? '';
 
   // Theme mode stays on system and language stays on English.
   themeModeSetting = 0;

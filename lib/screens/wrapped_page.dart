@@ -21,43 +21,16 @@
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
-import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:material_ui/material_ui.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/services/listening_stats_service.dart';
-import 'package:musify/services/router_service.dart';
 import 'package:musify/theme/liquid_glass.dart';
 import 'package:musify/utilities/platform_utils.dart';
 import 'package:musify/utilities/recap_share.dart';
 import 'package:musify/utilities/wrapped_utils.dart';
+import 'package:musify/widgets/listening_spline_chart.dart';
 import 'package:musify/widgets/no_artwork_cube.dart';
-
-/// Opens the yearly Wrapped when the annual recap is available.
-class WrappedButton extends StatelessWidget {
-  const WrappedButton({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    if (!listeningStatsService.isAnnualRecapAvailable) {
-      return const SizedBox.shrink();
-    }
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),
-      child: SizedBox(
-        width: double.infinity,
-        child: FilledButton.icon(
-          onPressed: () => context.push(NavigationManager.wrappedPath),
-          icon: const Icon(FluentIcons.sparkle_24_filled),
-          label: Text(
-            context.l10n!.wrappedOpen('${listeningStatsService.year}'),
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 /// The yearly Wrapped, shown as full-screen story cards.
 class WrappedPage extends StatefulWidget {
@@ -68,13 +41,18 @@ class WrappedPage extends StatefulWidget {
 }
 
 class _WrappedPageState extends State<WrappedPage> {
-  late final WrappedSummary _summary = buildWrappedSummary(
-    listeningStatsService.yearMonths,
-    listeningStatsService.year,
-  );
   final _pageController = PageController();
-  final List<GlobalKey> _cardKeys = List.generate(7, (_) => GlobalKey());
+  // Must match the number of cards in _buildStories.
+  final List<GlobalKey> _cardKeys = List.generate(8, (_) => GlobalKey());
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    // Fold the running playback session into the stats so the first
+    // summary already includes the song playing right now.
+    listeningStatsService.recordListeningSessionProgress();
+  }
 
   @override
   void dispose() {
@@ -97,12 +75,24 @@ class _WrappedPageState extends State<WrappedPage> {
 
   @override
   Widget build(BuildContext context) {
+    // Always current: the summary is rebuilt live from
+    // listeningStatsService whenever the stats change (revision), not
+    // cached from when the page was opened.
     return Scaffold(
-        backgroundColor: ultraDark,
-        body: SafeArea(
-          child: _summary.isEmpty
-              ? _buildMessage(context, context.l10n!.wrappedNoPlays)
-              : _buildStories(context, _summary),
+      backgroundColor: ultraDark,
+      body: SafeArea(
+        child: ValueListenableBuilder<int>(
+          valueListenable: listeningStatsService.revision,
+          builder: (context, _, __) {
+            final summary = buildWrappedSummary(
+              listeningStatsService.yearMonths,
+              listeningStatsService.year,
+            );
+            return summary.isEmpty
+                ? _buildMessage(context, context.l10n!.wrappedNoPlays)
+                : _buildStories(context, summary);
+          },
+        ),
       ),
     );
   }
@@ -133,6 +123,7 @@ class _WrappedPageState extends State<WrappedPage> {
     final cards = [
       _IntroCard(summary: summary),
       _MinutesCard(summary: summary),
+      _MonthlySplineCard(summary: summary),
       _TopArtistCard(summary: summary),
       _TopSongsCard(summary: summary),
       _RepeatSongCard(summary: summary),
@@ -185,7 +176,10 @@ class _WrappedPageState extends State<WrappedPage> {
             child: PageView.builder(
               controller: _pageController,
               itemCount: cards.length,
-              onPageChanged: (index) => setState(() => _index = index),
+              onPageChanged: (index) {
+                listeningStatsService.recordListeningSessionProgress();
+                setState(() => _index = index);
+              },
               itemBuilder: (context, index) => Padding(
                 padding: cardPadding,
                 child: RepaintBoundary(
@@ -504,6 +498,81 @@ class _MinutesCard extends StatelessWidget {
   }
 }
 
+/// Listening minutes per month of the Wrapped year: the same spline
+/// chart the settings statistics show, plus the exact minutes of every
+/// month with recorded listening time.
+class _MonthlySplineCard extends StatelessWidget {
+  const _MonthlySplineCard({required this.summary});
+
+  final WrappedSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final locale = Localizations.localeOf(context).toString();
+    final monthFormat = DateFormat.MMMM(locale);
+    final shortMonthFormat = DateFormat.MMM(locale);
+    final activeMonths = [
+      for (var month = 1; month <= 12; month++)
+        if (summary.monthlyMinutes[month - 1] > 0) month,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: Text(context.l10n!.statistics, style: _labelStyle),
+        ),
+        const SizedBox(height: 16),
+        ListeningSplineChart(
+          monthlyMinutes: [
+            for (var month = 1; month <= 12; month++)
+              (
+                label: shortMonthFormat.format(DateTime(summary.year, month)),
+                minutes: summary.monthlyMinutes[month - 1],
+              ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Expanded(
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                for (final month in activeMonths)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            monthFormat.format(DateTime(summary.year, month)),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '${summary.monthlyMinutes[month - 1]} '
+                          '${context.l10n!.minutesListened}',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _TopArtistCard extends StatelessWidget {
   const _TopArtistCard({required this.summary});
 
@@ -546,7 +615,11 @@ class _TopArtistCard extends StatelessWidget {
         ),
         const SizedBox(height: 20),
         for (var i = 1; i < artists.length; i++)
-          _RankRow(rank: i + 1, title: artists[i].name),
+          _RankRow(
+            rank: i + 1,
+            title: artists[i].name,
+            subtitle: context.l10n!.wrappedPlays(artists[i].plays),
+          ),
       ],
     );
   }
@@ -612,7 +685,9 @@ class _TopSongsCard extends StatelessWidget {
                     _RankRow(
                       rank: i + 2,
                       title: otherSongs[i].song['title'] ?? '',
-                      subtitle: otherSongs[i].song['artist'] ?? '',
+                      subtitle:
+                          '${otherSongs[i].song['artist'] ?? ''} · '
+                          '${context.l10n!.wrappedPlays(otherSongs[i].plays)}',
                       song: otherSongs[i].song,
                     ),
                 ],

@@ -51,6 +51,7 @@ class WrappedSummary {
     required this.topArtists,
     required this.topSongByMonth,
     required this.topMonth,
+    required this.monthlyMinutes,
   });
 
   final int year;
@@ -64,7 +65,17 @@ class WrappedSummary {
   /// Month number (1-12) with the most listening time, or null.
   final int? topMonth;
 
-  int get totalMinutes => totalSeconds ~/ Duration.secondsPerMinute;
+  /// Listening minutes per month of [year], January first (12 entries,
+  /// 0 for months without recorded listening time). Same raw minutes
+  /// the statistics spline in the settings charts.
+  final List<int> monthlyMinutes;
+
+  /// Same display rule as the settings statistics and Time Machine:
+  /// at least 1 minute once a song qualified, never a bare 0.
+  int get totalMinutes => listeningStatsDisplayMinutes(
+    totalSeconds,
+    hasQualifiedSongs: topSongs.isNotEmpty,
+  );
 
   bool get isEmpty => topSongs.isEmpty;
 
@@ -106,6 +117,7 @@ WrappedSummary buildWrappedSummary(
   var totalSeconds = 0;
   int? topMonth;
   var topMonthSeconds = 0;
+  final monthlyMinutes = List<int>.filled(12, 0);
   final yearMonths = <String, dynamic>{};
 
   for (final entry in months.entries) {
@@ -122,6 +134,7 @@ WrappedSummary buildWrappedSummary(
 
     final seconds = monthTotalSeconds(stats);
     totalSeconds += seconds;
+    monthlyMinutes[month - 1] = seconds ~/ Duration.secondsPerMinute;
     if (seconds > topMonthSeconds) {
       topMonth = month;
       topMonthSeconds = seconds;
@@ -159,6 +172,7 @@ WrappedSummary buildWrappedSummary(
     topArtists: rankedArtists.take(limit).toList(),
     topSongByMonth: topSongByMonth,
     topMonth: topMonth,
+    monthlyMinutes: monthlyMinutes,
   );
 }
 

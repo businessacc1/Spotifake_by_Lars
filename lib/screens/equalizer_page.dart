@@ -19,14 +19,16 @@
  *     please visit: https://github.com/gokadzev/Musify
  */
 
+import 'dart:async';
+
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
-import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musify/constants/app_constants.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/theme/app_typography.dart';
+import 'package:musify/utilities/platform_utils.dart';
 import 'package:musify/widgets/mini_player_bottom_space.dart';
 
 /// Standalone page wrapper around [EqualizerSection]. The settings page
@@ -54,8 +56,14 @@ class EqualizerPage extends StatelessWidget {
   }
 }
 
-/// Equalizer controls without their own scaffold or scroll view, so they
-/// can sit inside the settings list. Clean rows only, no boxes/cards.
+/// Compact equalizer controls for the settings list: enable switch,
+/// one row of presets, one slider row per band. Nothing else.
+///
+/// Renders purely from the persisted values ([equalizerEnabled],
+/// [equalizerBandGains], [equalizerBandMetadata]), so it is always
+/// adjustable - also with no song loaded and offline. Changes are
+/// stored in Hive immediately and applied to the live Android effect
+/// by the audio handler as soon as one exists.
 class EqualizerSection extends StatefulWidget {
   const EqualizerSection({super.key});
 
@@ -64,152 +72,107 @@ class EqualizerSection extends StatefulWidget {
 }
 
 class _EqualizerSectionState extends State<EqualizerSection> {
-  AndroidEqualizerParameters? _params;
-  List<double> _gains = [];
   bool _enabled = equalizerEnabled.value;
-  bool _isLoading = true;
+  List<double> _gains = _paddedGains();
   String? _activePreset;
 
   static const List<String> _presetIds = [
     'balanced',
     'bassBoost',
-    'trebleBoost',
     'vocal',
-    'rock',
-    'pop',
-    'electronic',
+    'trebleBoost',
   ];
 
-  String _getPresetLocalizedName(BuildContext context, String presetId) {
-    switch (presetId) {
-      case 'balanced':
-        return context.l10n!.equalizerPresetBalanced;
-      case 'bassBoost':
-        return context.l10n!.equalizerPresetBassBoost;
-      case 'trebleBoost':
-        return context.l10n!.equalizerPresetTrebleBoost;
-      case 'vocal':
-        return context.l10n!.equalizerPresetVocal;
-      case 'rock':
-        return context.l10n!.equalizerPresetRock;
-      case 'pop':
-        return context.l10n!.equalizerPresetPop;
-      case 'electronic':
-        return context.l10n!.equalizerPresetElectronic;
-      default:
-        return presetId;
-    }
-  }
-
-  // Get preset gains for the current number of bands, clamped to
-  // the device range so UI state and label never exceed it (A10).
-  List<double> _getPresetGains(String preset) {
-    final params = _params;
-    final bandCount = params?.bands.length ?? 0;
-    if (params == null || bandCount == 0) return [];
-
-    // Normalize band index to 0-1 range for frequency distribution
-    return List<double>.generate(bandCount, (i) {
-      final position = bandCount > 1 ? i / (bandCount - 1) : 0.0;
-
-      switch (preset) {
-        case 'balanced':
-          return 0.0;
-        case 'bassBoost':
-          if (position < 0.33) return 8.0;
-          if (position < 0.66) return 3.0;
-          return -2.0;
-        case 'trebleBoost':
-          if (position < 0.33) return -2.0;
-          if (position < 0.66) return 2.0;
-          return 8.0;
-        case 'vocal':
-          if (position < 0.2) return 2.0;
-          if (position < 0.5) return 6.0;
-          if (position < 0.8) return 4.0;
-          return 1.0;
-        case 'rock':
-          if (position < 0.25) return 7.0;
-          if (position < 0.5) return 2.0;
-          if (position < 0.75) return 4.0;
-          return 6.0;
-        case 'pop':
-          if (position < 0.3) return 3.0;
-          if (position < 0.6) return 4.0;
-          return 2.0;
-        case 'electronic':
-          if (position < 0.2) return 9.0;
-          if (position < 0.5) return -1.0;
-          if (position < 0.8) return 3.0;
-          return 7.0;
-        default:
-          return 0.0;
-      }
-    }).map((gain) => gain.clamp(params.minDecibels, params.maxDecibels)).toList();
-  }
-
-  Future<void> _applyPreset(String preset) async {
-    final presetGains = _getPresetGains(preset);
-    if (presetGains.isEmpty) return;
-    for (var i = 0; i < presetGains.length; i++) {
-      await audioHandler.setEqualizerBandGain(i, presetGains[i]);
-    }
-    if (!mounted) return;
-    setState(() {
-      _gains = presetGains;
-      _activePreset = preset;
-    });
-  }
-
-  Future<void> _resetBands() async {
-    final params = _params;
-    if (params == null) return;
-    await audioHandler.resetEqualizerBands();
-    if (!mounted) return;
-    setState(() {
-      _gains = List<double>.filled(params.bands.length, 0);
-      _activePreset = null;
-    });
+  static List<double> _paddedGains() {
+    final metadata = equalizerBandMetadata.value;
+    final saved = equalizerBandGains.value;
+    return List<double>.generate(
+      metadata.bandCount,
+      (i) => (i < saved.length ? saved[i] : 0.0).clamp(
+        metadata.minDecibels,
+        metadata.maxDecibels,
+      ),
+    );
   }
 
   @override
   void initState() {
     super.initState();
-    _loadEqualizer();
+    // The real band layout is known once a song has played; adapt
+    // the rows if it differs from the cached/fallback layout.
+    equalizerBandMetadata.addListener(_onMetadataChanged);
+    // Refresh the cached layout if a song is already playing.
+    unawaited(audioHandler.getEqualizerParameters());
   }
 
-  Future<void> _loadEqualizer() async {
-    try {
-      final params = await audioHandler.getEqualizerParameters();
-      if (!mounted) return;
-      setState(() {
-        _params = params;
-        _gains = params == null
-            ? <double>[]
-            : params.bands
-                  .map(
-                    (band) =>
-                        band.gain.clamp(params.minDecibels, params.maxDecibels),
-                  )
-                  .toList();
-        _enabled = equalizerEnabled.value;
-        _isLoading = false;
-      });
-    } catch (e, stackTrace) {
-      logger.log(
-        'Failed to load equalizer',
-        error: e,
-        stackTrace: stackTrace,
-      );
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+  @override
+  void dispose() {
+    equalizerBandMetadata.removeListener(_onMetadataChanged);
+    super.dispose();
+  }
+
+  void _onMetadataChanged() {
+    if (!mounted) return;
+    setState(() => _gains = _paddedGains());
+  }
+
+  String _presetName(BuildContext context, String presetId) {
+    switch (presetId) {
+      case 'bassBoost':
+        return context.l10n!.equalizerPresetBassBoost;
+      case 'vocal':
+        return context.l10n!.equalizerPresetVocal;
+      case 'trebleBoost':
+        return context.l10n!.equalizerPresetTrebleBoost;
+      default:
+        return context.l10n!.equalizerPresetBalanced;
     }
   }
 
-  void _retryLoad() {
-    setState(() => _isLoading = true);
-    _loadEqualizer();
+  List<double> _presetGains(String preset) {
+    final metadata = equalizerBandMetadata.value;
+    final bandCount = metadata.bandCount;
+    return List<double>.generate(bandCount, (i) {
+      final position = bandCount > 1 ? i / (bandCount - 1) : 0.0;
+      final gain = switch (preset) {
+        'bassBoost' => position < 0.33
+            ? 8.0
+            : position < 0.66
+            ? 3.0
+            : -2.0,
+        'vocal' => position < 0.2
+            ? 2.0
+            : position < 0.5
+            ? 6.0
+            : position < 0.8
+            ? 4.0
+            : 1.0,
+        'trebleBoost' => position < 0.33
+            ? -2.0
+            : position < 0.66
+            ? 2.0
+            : 8.0,
+        _ => 0.0,
+      };
+      return gain.clamp(metadata.minDecibels, metadata.maxDecibels);
+    });
+  }
+
+  void _applyPreset(String preset) {
+    final gains = _presetGains(preset);
+    setState(() {
+      _gains = gains;
+      _activePreset = preset;
+    });
+    unawaited(audioHandler.setEqualizerBandGains(gains));
+  }
+
+  void _resetBands() {
+    setState(() {
+      _gains = List<double>.filled(_gains.length, 0);
+      _activePreset = null;
+    });
+    unawaited(audioHandler.resetEqualizerBands());
   }
 
   String _formatFrequency(double hz) {
@@ -223,60 +186,35 @@ class _EqualizerSectionState extends State<EqualizerSection> {
 
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) {
-      return const SizedBox(
-        height: 72,
-        child: Center(
-          child: CircularProgressIndicator(strokeWidth: 2.5),
-        ),
-      );
-    }
+    final colorScheme = Theme.of(context).colorScheme;
 
-    final params = _params;
-    if (params == null || params.bands.isEmpty) {
+    if (!isAndroidPlatform) {
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                context.l10n!.equalizerInitFailed,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: _retryLoad,
-              child: Text(context.l10n!.retry),
-            ),
-          ],
+        child: Text(
+          context.l10n!.equalizerAndroidOnly,
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+          ),
         ),
       );
     }
 
-    final colorScheme = Theme.of(context).colorScheme;
-    final subLabelStyle = Theme.of(context).textTheme.labelLarge?.copyWith(
-      color: colorScheme.onSurfaceVariant,
-      fontWeight: FontWeight.w700,
-    );
+    final metadata = equalizerBandMetadata.value;
+    final min = metadata.minDecibels;
+    final max = metadata.maxDecibels;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Enable row, same clean style as the other settings rows.
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Row(
             children: [
-              // Aligns the label with the other settings row labels
-              // (icon 28 + gap 14) without repeating the header icon.
-              const SizedBox(width: 42),
               Expanded(
                 child: Text(
                   context.l10n!.equalizerEnable,
-                  maxLines: 2,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
@@ -296,83 +234,66 @@ class _EqualizerSectionState extends State<EqualizerSection> {
               ),
               Switch(
                 value: _enabled,
-                onChanged: (value) async {
-                  await audioHandler.setEqualizerEnabled(value);
-                  if (!mounted) return;
+                onChanged: (value) {
                   setState(() => _enabled = value);
+                  unawaited(audioHandler.setEqualizerEnabled(value));
                 },
               ),
             ],
           ),
         ),
-        Divider(
-          height: 1,
-          thickness: 0.6,
-          indent: 46,
-          color: colorScheme.outline.withValues(alpha: 0.18),
-        ),
-        const SizedBox(height: 16),
-        Padding(
+        const SizedBox(height: 4),
+        // Single preset row, horizontally scrollable: never wraps
+        // into extra lines on narrow screens.
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Text(context.l10n!.equalizerPresets, style: subLabelStyle),
-        ),
-        const SizedBox(height: 10),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _presetIds.map((presetId) {
-              final isActive = _activePreset == presetId;
-              return ChoiceChip(
-                label: Text(
-                  _getPresetLocalizedName(context, presetId),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+          child: Row(
+            children: [
+              for (final presetId in _presetIds) ...[
+                ChoiceChip(
+                  label: Text(
+                    _presetName(context, presetId),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  selected: _activePreset == presetId,
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: colorScheme.surfaceContainerHighest
+                      .withValues(alpha: 0.45),
+                  selectedColor: const Color(0xFF02CD41),
+                  side: BorderSide(
+                    color: _activePreset == presetId
+                        ? Colors.transparent
+                        : colorScheme.outline.withValues(alpha: 0.25),
+                  ),
+                  labelStyle: TextStyle(
+                    fontSize: AppType.sizeBodySmall,
+                    fontWeight: FontWeight.w600,
+                    color: _activePreset == presetId
+                        ? Colors.black
+                        : colorScheme.onSurface,
+                  ),
+                  onSelected: (_) => _applyPreset(presetId),
                 ),
-                selected: isActive,
-                showCheckmark: false,
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                backgroundColor: colorScheme.surfaceContainerHighest
-                    .withValues(alpha: 0.45),
-                selectedColor: const Color(0xFF02CD41),
-                side: BorderSide(
-                  color: isActive
-                      ? Colors.transparent
-                      : colorScheme.outline.withValues(alpha: 0.25),
-                ),
-                labelStyle: TextStyle(
-                  fontSize: AppType.sizeBodySmall,
-                  fontWeight: FontWeight.w600,
-                  color: isActive ? Colors.black : colorScheme.onSurface,
-                ),
-                onSelected: (_) => _applyPreset(presetId),
-              );
-            }).toList(),
+                const SizedBox(width: 8),
+              ],
+            ],
           ),
         ),
-        const SizedBox(height: 20),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Text(context.l10n!.equalizerBands, style: subLabelStyle),
-        ),
         const SizedBox(height: 4),
-        // Compact band rows: frequency, slider, gain. The slider theme is
-        // pinned here so the taller settings sliders do not blow this up.
+        // Slider theme pinned compact so the taller settings sliders
+        // do not blow these rows up.
         SliderTheme(
           data: Theme.of(context).sliderTheme.copyWith(
             trackHeight: 4,
-            thumbSize: WidgetStateProperty.all(const Size(10, 26)),
+            thumbSize: WidgetStateProperty.all(const Size(10, 24)),
           ),
           child: Column(
-            children: List.generate(params.bands.length, (index) {
-              final band = params.bands[index];
-              final gain = index < _gains.length
-                  ? _gains[index]
-                  : band.gain;
-              final min = params.minDecibels;
-              final max = params.maxDecibels;
+            children: List.generate(metadata.bandCount, (index) {
+              final gain = index < _gains.length ? _gains[index] : 0.0;
               final safeGain = max > min ? gain.clamp(min, max) : min;
 
               return Padding(
@@ -380,9 +301,9 @@ class _EqualizerSectionState extends State<EqualizerSection> {
                 child: Row(
                   children: [
                     SizedBox(
-                      width: 62,
+                      width: 56,
                       child: Text(
-                        _formatFrequency(band.centerFrequency),
+                        _formatFrequency(metadata.frequencies[index]),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -396,11 +317,10 @@ class _EqualizerSectionState extends State<EqualizerSection> {
                         value: safeGain,
                         min: min,
                         max: max,
-                        // divisions-Guard: ungueltiger Bereich darf
-                        // nicht asserten (A10).
                         divisions: max > min
                             ? ((max - min) * 2).round().clamp(1, 200)
                             : null,
+                        label: '${safeGain.toStringAsFixed(1)} dB',
                         onChanged: max > min
                             ? (value) {
                                 setState(() {
@@ -411,13 +331,13 @@ class _EqualizerSectionState extends State<EqualizerSection> {
                                 });
                               }
                             : null,
-                        label: '${safeGain.toStringAsFixed(1)} dB',
-                        onChangeEnd: (value) =>
-                            audioHandler.setEqualizerBandGain(index, value),
+                        onChangeEnd: (value) => unawaited(
+                          audioHandler.setEqualizerBandGain(index, value),
+                        ),
                       ),
                     ),
                     SizedBox(
-                      width: 58,
+                      width: 54,
                       child: Text(
                         '${safeGain.toStringAsFixed(1)} dB',
                         maxLines: 1,

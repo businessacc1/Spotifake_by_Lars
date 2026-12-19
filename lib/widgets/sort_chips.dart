@@ -21,6 +21,7 @@
 
 import 'package:material_ui/material_ui.dart';
 import 'package:musify/theme/app_typography.dart';
+import 'package:musify/theme/liquid_glass.dart';
 
 typedef SortTypeToStringConverter<T> = String Function(T type);
 typedef OnSortTypeSelected<T> = void Function(T type);
@@ -43,36 +44,56 @@ class SortChips<T extends Enum> extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+    // One fixed row, never scrollable (v5.3.0): every sort option stays
+    // visible. Chips share the width proportionally to their label length
+    // (plus a fixed allowance for chip padding), so long labels get more
+    // room than short ones; the FittedBox is the backstop that scales a
+    // label down instead of overflowing on narrow screens (360dp).
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(
+        spacing: 6,
         children: sortTypes.map((type) {
           final isSelected = currentSortType == type;
-          return Padding(
-            padding: const EdgeInsets.only(right: 8),
+          final label = sortTypeToString(type);
+          return Expanded(
+            flex: label.length * 10 + 28,
             child: FilterChip(
               selected: isSelected,
               showCheckmark: false,
-              label: Text(
-                sortTypeToString(type),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  fontSize: AppType.sizeBody,
-                  color: isSelected
-                      ? colorScheme.onSecondaryContainer
-                      : colorScheme.onSurfaceVariant,
+              // Center: the chip is stretched to its Expanded width, but
+              // its label row would otherwise pack the text to the left.
+              label: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontWeight: isSelected
+                          ? FontWeight.w700
+                          : FontWeight.w600,
+                      fontSize: AppType.sizeBodySmall,
+                      // Black on the bright accent green stays readable in
+                      // both themes; the filled chip marks the active sort.
+                      color: isSelected
+                          ? Colors.black
+                          : colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ),
               ),
               backgroundColor: colorScheme.surfaceContainerHigh,
-              selectedColor: colorScheme.secondaryContainer,
+              selectedColor: accentGreen,
               side: BorderSide.none,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20),
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               onSelected: (_) {
                 if (currentSortType == type) return;
                 onSelected(type);

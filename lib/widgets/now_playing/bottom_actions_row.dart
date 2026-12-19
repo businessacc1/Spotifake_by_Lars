@@ -19,6 +19,8 @@
  *     please visit: https://github.com/gokadzev/Musify
  */
 
+import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:material_ui/material_ui.dart';
@@ -28,6 +30,7 @@ import 'package:musify/main.dart';
 import 'package:musify/services/common_services.dart';
 import 'package:musify/services/local_files_service.dart';
 import 'package:musify/services/playlist_download_service.dart';
+import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/mediaitem.dart';
 import 'package:musify/utilities/playlist_dialogs.dart';
@@ -52,6 +55,10 @@ class BottomActionsRow extends StatefulWidget {
 
 class _BottomActionsRowState extends State<BottomActionsRow> {
   late final ValueNotifier<bool> _songOfflineStatus;
+
+  // v5.3 (Punkt 11): Queue-Button leuchtet, solange das
+  // Queue-Sheet offen ist.
+  bool _queueOpen = false;
   String? get audioId => widget.metadata.extras?['ytid']?.toString();
   bool get isLiveStream => widget.metadata.extras?['isLive'] == true;
   bool get isLocalFile => isLocalSongId(audioId);
@@ -88,7 +95,6 @@ class _BottomActionsRowState extends State<BottomActionsRow> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
     final l10n = context.l10n!; // ignore: unnecessary_null_checks
 
     final screenWidth = MediaQuery.sizeOf(context).width;
@@ -102,45 +108,23 @@ class _BottomActionsRowState extends State<BottomActionsRow> {
 
         final actions = <Widget>[
           if (!isLiveStream && !isLocalFile)
-            _buildActionButton(
+            _buildDownloadButton(
               context: context,
-              icon: FluentIcons.arrow_download_24_regular,
-              activeIcon: FluentIcons.arrow_down_24_filled,
-              colorScheme: colorScheme,
               size: responsiveIconSize,
-              statusNotifier: _songOfflineStatus,
-              onPressed: audioId == null
-                  ? null
-                  : () => _toggleOffline(
-                      _songOfflineStatus,
-                      audioId,
-                      widget.metadata,
-                    ),
-              tooltip: l10n.makeOffline,
             ),
           if (!offlineMode.value && !isLiveStream && !isLocalFile)
-            _buildSimpleActionButton(
-              context: context,
-              icon: FluentIcons.add_24_regular,
-              colorScheme: colorScheme,
-              size: responsiveIconSize,
-              onPressed: () => showAddToPlaylistDialog(
-                context,
-                song: mediaItemToMap(widget.metadata),
-              ),
-              tooltip: l10n.addToPlaylist,
-            ),
+            _buildAddButton(context, responsiveIconSize),
           _buildShuffleButton(context, responsiveIconSize),
           // Queue-Button nur mobil: auf grossen Bildschirmen ist die
           // Queue daneben sichtbar (B6).
           if (!widget.isLargeScreen)
-            _buildSimpleActionButton(
-              context: context,
+            _toolButton(
               icon: FluentIcons.apps_list_24_regular,
-              colorScheme: colorScheme,
+              activeIcon: FluentIcons.apps_list_24_filled,
+              isActive: _queueOpen,
               size: responsiveIconSize,
-              onPressed: () => _showQueue(context),
               tooltip: l10n.queue,
+              onPressed: () => unawaited(_showQueue(context)),
             ),
         ];
 
@@ -204,35 +188,26 @@ class _BottomActionsRowState extends State<BottomActionsRow> {
   /// markiert den aktuellen (und naechsten) Song, scrollt zum
   /// aktuellen Song und springt per Tippen zu einem Song
   /// (audioHandler.skipToSong) und schliesst sich dabei.
-  void _showQueue(BuildContext context) {
-    GlassBottomSheet.show<void>(
+  Future<void> _showQueue(BuildContext context) async {
+    setState(() => _queueOpen = true);
+    await GlassBottomSheet.show<void>(
       context: context,
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
       child: const QueueWidget(isBottomSheet: true),
     );
+    if (mounted) setState(() => _queueOpen = false);
   }
 
   Widget _buildShuffleButton(BuildContext context, double size) {
     return ValueListenableBuilder<bool>(
       valueListenable: shuffleNotifier,
       builder: (_, value, __) {
-        return IconButton(
-          icon: Icon(
-            value
-                ? FluentIcons.arrow_shuffle_24_filled
-                : FluentIcons.arrow_shuffle_off_24_regular,
-            color: const Color(0xFF02CD41),
-          ),
-          iconSize: size,
+        return _toolButton(
+          icon: FluentIcons.arrow_shuffle_off_24_regular,
+          activeIcon: FluentIcons.arrow_shuffle_24_filled,
+          isActive: value,
+          size: size,
           tooltip: context.l10n!.shuffle,
-          style: IconButton.styleFrom(
-            backgroundColor:
-                value ? const Color(0x3302CD41) : Colors.transparent,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
           onPressed: () {
             audioHandler.setShuffleMode(
               value
@@ -245,59 +220,150 @@ class _BottomActionsRowState extends State<BottomActionsRow> {
     );
   }
 
-  Widget _buildActionButton({
-    required BuildContext context,
-    required IconData icon,
-    required IconData activeIcon,
-    required ColorScheme colorScheme,
-    required double size,
-    required ValueNotifier<bool> statusNotifier,
-    required VoidCallback? onPressed,
-    Color? activeColor,
-    String? tooltip,
-  }) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: statusNotifier,
-      builder: (_, isActive, __) {
-        return IconButton(
-          icon: Icon(
-            isActive ? activeIcon : icon,
-            color: const Color(0xFF02CD41),
+  /// Plus ist aktiv (leuchtend), wenn der Song schon in einer
+  /// eigenen Playlist liegt (inkl. Ordner-Playlists).
+  Widget _buildAddButton(BuildContext context, double size) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        userCustomPlaylists,
+        userPlaylistFolders,
+      ]),
+      builder: (_, __) {
+        return _toolButton(
+          icon: FluentIcons.add_24_regular,
+          activeIcon: FluentIcons.add_24_filled,
+          isActive: _isInAnyCustomPlaylist(),
+          size: size,
+          tooltip: context.l10n!.addToPlaylist,
+          onPressed: () => showAddToPlaylistDialog(
+            context,
+            song: mediaItemToMap(widget.metadata),
           ),
-          iconSize: size,
-          tooltip: tooltip,
-          style: IconButton.styleFrom(
-            backgroundColor: isActive
-                ? (activeColor ?? colorScheme.primary).withValues(alpha: 0.15)
-                : Colors.transparent,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-          onPressed: onPressed,
         );
       },
     );
   }
 
-  Widget _buildSimpleActionButton({
+  bool _isInAnyCustomPlaylist() {
+    final id = audioId;
+    if (id == null || id.isEmpty) return false;
+    bool containsSong(dynamic playlist) {
+      if (playlist is! Map) return false;
+      final songs = playlist['list'];
+      if (songs is! List) return false;
+      return songs.any(
+        (song) => song is Map && song['ytid']?.toString() == id,
+      );
+    }
+
+    if (userCustomPlaylists.value.any(containsSong)) return true;
+    for (final folder in userPlaylistFolders.value) {
+      final playlists = folder['playlists'];
+      if (playlists is List && playlists.any(containsSong)) return true;
+    }
+    return false;
+  }
+
+  /// Download state at a glance: spinner while downloading (button
+  /// disabled, so a tap cannot toggle/remove mid-download), filled
+  /// green checkmark once downloaded, plain download arrow otherwise.
+  Widget _buildDownloadButton({
     required BuildContext context,
-    required IconData icon,
-    required ColorScheme colorScheme,
     required double size,
-    required VoidCallback onPressed,
-    String? tooltip,
   }) {
-    return IconButton(
-      icon: Icon(icon, color: const Color(0xFF02CD41)),
-      iconSize: size,
-      tooltip: tooltip,
-      style: IconButton.styleFrom(
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    return ValueListenableBuilder<Set<String>>(
+      valueListenable: downloadingSongIds,
+      builder: (_, downloadingIds, __) {
+        final isDownloading =
+            audioId != null && downloadingIds.contains(audioId);
+        return ValueListenableBuilder<bool>(
+          valueListenable: _songOfflineStatus,
+          builder: (_, isDownloaded, __) {
+            return _toolButton(
+              icon: FluentIcons.arrow_download_24_regular,
+              activeIcon: FluentIcons.checkmark_24_filled,
+              // Download laeuft oder fertig = aktiv/leuchtend.
+              isActive: isDownloading || isDownloaded,
+              size: size,
+              tooltip: isDownloaded
+                  ? context.l10n!.removeOffline
+                  : context.l10n!.makeOffline,
+              busyIcon: isDownloading
+                  ? SizedBox(
+                      width: size * 0.85,
+                      height: size * 0.85,
+                      child: const CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: Color(0xFF052E12),
+                      ),
+                    )
+                  : null,
+              onPressed: audioId == null || isDownloading
+                  ? null
+                  : () => _toggleOffline(
+                      _songOfflineStatus,
+                      audioId,
+                      widget.metadata,
+                    ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// Gemeinsamer Tool-Button der Pille (v5.3, Punkt 11):
+  /// Aktiv = gefuellter Kreis in #02CD41 mit Glow und dunklem,
+  /// gefuelltem Icon, deutlich sichtbar. Inaktiv = gedaempftes
+  /// Weiss (60%) ohne Hintergrund. Geometrie unveraendert
+  /// (Icon + 2*8 Padding = 38dp bei 22dp Icon, Pille bleibt
+  /// 48dp hoch), nur Farbe/Hintergrund/Glow wechseln animiert.
+  Widget _toolButton({
+    required IconData icon,
+    IconData? activeIcon,
+    required bool isActive,
+    required double size,
+    String? tooltip,
+    Widget? busyIcon,
+    required VoidCallback? onPressed,
+  }) {
+    final iconColor = isActive
+        ? const Color(0xFF052E12)
+        : onPressed == null
+        ? const Color(0x61FFFFFF)
+        : const Color(0x99FFFFFF);
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOut,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: isActive ? const Color(0xFF02CD41) : Colors.transparent,
+        boxShadow: isActive
+            ? const [
+                BoxShadow(
+                  color: Color(0x8C02CD41),
+                  blurRadius: 18,
+                  spreadRadius: 1,
+                ),
+                BoxShadow(color: Color(0x5902CD41), blurRadius: 6),
+              ]
+            : const [],
       ),
-      onPressed: onPressed,
+      child: IconButton(
+        icon:
+            busyIcon ??
+            Icon(isActive ? (activeIcon ?? icon) : icon, color: iconColor),
+        iconSize: size,
+        tooltip: tooltip,
+        style: IconButton.styleFrom(
+          backgroundColor: Colors.transparent,
+          disabledBackgroundColor: Colors.transparent,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: const CircleBorder(),
+          padding: const EdgeInsets.all(8),
+        ),
+        onPressed: onPressed,
+      ),
     );
   }
 
@@ -309,7 +375,9 @@ Future<void> _toggleOffline(
   MediaItem metadata,
 ) async {
   final originalValue = status.value;
-  status.value = !originalValue;
+  // No optimistic flip: while downloading, downloadingSongIds drives
+  // the spinner; the checkmark appears only once the song is really
+  // in userOfflineSongs (synced via listener) or removed from it.
 
   try {
     final bool success;
@@ -322,9 +390,7 @@ Future<void> _toggleOffline(
     } else {
       success = await makeSongOffline(mediaItemToMap(metadata));
     }
-    if (!success) {
-      _setStatusSafely(status, originalValue);
-    }
+    _setStatusSafely(status, success ? !originalValue : originalValue);
   } catch (e) {
     _setStatusSafely(status, originalValue);
     logger.log('Error toggling offline status', error: e);

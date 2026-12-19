@@ -287,13 +287,6 @@ class _LibraryPageState extends State<LibraryPage> {
                   showBuildActions: false,
                 ),
                 PlaylistBar(
-                  context.l10n!.likedSongs,
-                  onPressed: () =>
-                      NavigationManager.router.go('/library/userSongs/liked'),
-                  cubeIcon: FluentIcons.heart_24_regular,
-                  showBuildActions: false,
-                ),
-                PlaylistBar(
                   context.l10n!.offlineSongs,
                   onPressed: () =>
                       NavigationManager.router.go('/library/userSongs/offline'),

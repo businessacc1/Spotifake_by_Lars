@@ -91,9 +91,7 @@ class _UserSongsPageState extends State<UserSongsPage> {
       body: Padding(
         padding: commonSingleChildScrollViewPadding,
         child: ValueListenableBuilder(
-          valueListenable: widget.page == 'liked'
-              ? userLikedSongsList
-              : widget.page == 'offline'
+          valueListenable: widget.page == 'offline'
               ? userOfflineSongs
               : userRecentlyPlayed,
           builder: (_, songsList, __) => _buildCustomScrollView(
@@ -147,7 +145,6 @@ class _UserSongsPageState extends State<UserSongsPage> {
 
   String getTitle(String page, BuildContext context) {
     return switch (page) {
-      'liked' => context.l10n!.likedSongs,
       'offline' => context.l10n!.offlineSongs,
       'recents' => context.l10n!.recentlyPlayed,
       _ => context.l10n!.playlist,
@@ -156,10 +153,9 @@ class _UserSongsPageState extends State<UserSongsPage> {
 
   IconData getIcon(String page) {
     return switch (page) {
-      'liked' => FluentIcons.heart_24_regular,
       'offline' => FluentIcons.cloud_off_24_regular,
       'recents' => FluentIcons.history_24_regular,
-      _ => FluentIcons.heart_24_regular,
+      _ => FluentIcons.text_bullet_list_24_filled,
     };
   }
 
@@ -193,9 +189,7 @@ class _UserSongsPageState extends State<UserSongsPage> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     onPressed: () {
-                      final songsList = widget.page == 'liked'
-                          ? userLikedSongsList.value
-                          : widget.page == 'offline'
+                      final songsList = widget.page == 'offline'
                           ? userOfflineSongs.value
                           : userRecentlyPlayed.value;
                       var sortedList = songsList;
@@ -233,9 +227,7 @@ class _UserSongsPageState extends State<UserSongsPage> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     onPressed: () async {
-                      final songs = widget.page == 'liked'
-                          ? userLikedSongsList.value
-                          : widget.page == 'offline'
+                      final songs = widget.page == 'offline'
                           ? userOfflineSongs.value
                           : userRecentlyPlayed.value;
                       if (songs.isEmpty) return;
@@ -317,16 +309,13 @@ class _UserSongsPageState extends State<UserSongsPage> {
   }
 
   Widget buildSongList(String title) {
-    final isLikedSongs = title == context.l10n!.likedSongs;
     final isRecentlyPlayed = title == context.l10n!.recentlyPlayed;
     final isOfflineSongs = title == context.l10n!.offlineSongs;
 
     return ValueListenableBuilder<String>(
       valueListenable: _searchQueryNotifier,
       builder: (_, searchQuery, __) {
-        final songsList = widget.page == 'liked'
-            ? userLikedSongsList.value
-            : widget.page == 'offline'
+        final songsList = widget.page == 'offline'
             ? userOfflineSongs.value
             : userRecentlyPlayed.value;
         final listKeyScope = 'user_song_${widget.page}';
@@ -347,11 +336,8 @@ class _UserSongsPageState extends State<UserSongsPage> {
         };
 
         if (displayList.isEmpty) {
-          final emptyIcon = isLikedSongs
-              ? FluentIcons.heart_24_regular
-              : FluentIcons.text_bullet_list_24_filled;
           return EmptyPlaylistState(
-            icon: emptyIcon,
+            icon: FluentIcons.text_bullet_list_24_filled,
             message: context.l10n!.playlistEmpty,
           );
         }
@@ -386,8 +372,6 @@ class _UserSongsPageState extends State<UserSongsPage> {
     Map playlist, {
     bool isRecentSong = false,
   }) {
-    final isLikedSongs = playlist['title'] == context.l10n!.likedSongs;
-
     return SongBar(
       key: listItemKey('user_song', index, song),
       song,
@@ -409,7 +393,6 @@ class _UserSongsPageState extends State<UserSongsPage> {
       },
       borderRadius: borderRadius,
       isRecentSong: isRecentSong,
-      isFromLikedSongs: isLikedSongs,
     );
   }
 

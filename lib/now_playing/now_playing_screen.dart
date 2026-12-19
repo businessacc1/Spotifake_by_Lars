@@ -24,7 +24,6 @@ class NowPlayingScreen extends StatelessWidget {
       isPlaying: true,
       coverUrl:
           'https://picsum.photos/seed/music1/400/400',
-      likeCount: 1250,
     );
 
     return Scaffold(
@@ -50,7 +49,7 @@ class NowPlayingScreen extends StatelessWidget {
 
               const SizedBox(height: 24),
 
-              // Control Buttons: Shuffle, Repeat, Like
+              // Control Buttons: Shuffle, Repeat
               _buildControlButtons(currentSong, effectiveColorScheme),
             ],
           ),
@@ -229,7 +228,7 @@ class NowPlayingScreen extends StatelessWidget {
     return 0.8; // 80% Fortschritt
   }
 
-  /// Control Buttons: Shuffle, Repeat, Like
+  /// Control Buttons: Shuffle, Repeat
   Widget _buildControlButtons(SongInfo song, ColorScheme effectiveColorScheme) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
@@ -249,15 +248,6 @@ class NowPlayingScreen extends StatelessWidget {
           icon: Icons.repeat,
           color: song.isRepeating ? accentGreen : effectiveColorScheme.onSurfaceVariant,
           tooltip: 'Repeat',
-        ),
-        const SizedBox(width: 24),
-
-        // Like Heart Button
-        _buildControlIconButton(
-          context: null,
-          icon: false ? Icons.favorite : Icons.favorite_border,
-          color: false ? accentGreen : effectiveColorScheme.onSurfaceVariant,
-          tooltip: false ? 'Liked' : 'Like',
         ),
       ],
     );
@@ -297,7 +287,6 @@ class SongInfo {
   final String durationCurrent;
   final String durationTotal;
   final bool isPlaying;
-  final int likeCount;
   final String coverUrl;
   final bool isShuffling;
   final bool isRepeating;
@@ -309,7 +298,6 @@ class SongInfo {
     required this.durationCurrent,
     required this.durationTotal,
     required this.isPlaying,
-    required this.likeCount,
     required this.coverUrl,
     this.isShuffling = false,
     this.isRepeating = false,

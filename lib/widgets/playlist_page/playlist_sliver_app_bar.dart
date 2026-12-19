@@ -36,6 +36,22 @@ class PlaylistSliverAppBar extends StatelessWidget {
     return SliverAppBar(
       leading: leading,
       pinned: true,
+      // v5.3.0 (Punkt 20): deckend schwarzer Hintergrund, damit der
+      // gepinnte Titel beim Scrollen lesbar bleibt und keine Songs
+      // durchscheinen. Das globale appBarTheme ist transparent, daher
+      // hier explizit opak schwarz (kein Glas/Alpha), ohne Surface-Tint
+      // oder Schatten, der die Farbe beim Scrollen veraendern wuerde.
+      // Vordergrund/Titel/Icons weiss, sonst waeren sie im hellen
+      // Theme (dunkles onSurface) auf Schwarz unlesbar; iconTheme
+      // explizit, weil das Theme-iconTheme foregroundColor schlaegt.
+      backgroundColor: Colors.black,
+      foregroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      iconTheme: const IconThemeData(color: Colors.white),
+      actionsIconTheme: const IconThemeData(color: Colors.white),
       expandedHeight: screenSize.width > screenSize.height ? 380 : 340,
       flexibleSpace: FlexibleSpaceBar(
         centerTitle: true,
@@ -49,7 +65,9 @@ class PlaylistSliverAppBar extends StatelessWidget {
           title,
           style: Theme.of(context).textTheme.titleLarge?.copyWith(
             fontWeight: FontWeight.w700,
-            color: Theme.of(context).colorScheme.onSurface,
+            // Weiss auf dem deckend schwarzen Balken (siehe oben),
+            // unabhaengig vom Theme lesbar.
+            color: Colors.white,
             letterSpacing: 0,
           ),
           maxLines: 1,

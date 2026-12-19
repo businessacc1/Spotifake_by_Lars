@@ -32,9 +32,9 @@ import 'package:musify/main.dart';
 import 'package:musify/services/common_services.dart';
 import 'package:musify/services/local_files_service.dart';
 import 'package:musify/services/playlist_download_service.dart';
-import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/router_service.dart';
 import 'package:musify/services/settings_manager.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/theme/app_typography.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/formatter.dart';
@@ -43,17 +43,15 @@ import 'package:musify/utilities/song_radio.dart';
 import 'package:musify/widgets/no_artwork_cube.dart';
 import 'package:musify/widgets/overflow_menu_button.dart';
 import 'package:musify/widgets/popup_menu_item.dart';
-import 'package:musify/widgets/rename_song_dialog.dart';
+import 'package:musify/widgets/song_rename_menu.dart';
 
 List<PopupMenuEntry<String>> _buildSongMenuItems({
   required BuildContext context,
   required ColorScheme colorScheme,
-  required ValueListenable<bool> songLikeStatus,
   required ValueListenable<bool> songOfflineStatus,
-  required ValueNotifier<bool> songDownloadStatus,
   required bool showQueueActions,
+  required String ytid,
   bool isRecentSong = false,
-  bool canRename = false,
   bool canRemove = false,
   bool showGoToArtist = false,
   bool showSongRadio = false,
@@ -61,14 +59,11 @@ List<PopupMenuEntry<String>> _buildSongMenuItems({
   final l10n = context.l10n!;
   final playNextText = l10n.playNext;
   final addToQueueText = l10n.addToQueue;
-  final removeFromLikedSongsText = l10n.removeFromLikedSongs;
-  final addToLikedSongsText = l10n.addToLikedSongs;
   final removeFromPlaylistText = l10n.removeFromPlaylist;
   final addToPlaylistText = l10n.addToPlaylist;
   final removeFromRecentlyPlayedText = l10n.removeFromRecentlyPlayed;
   final removeOfflineText = l10n.removeOffline;
   final makeOfflineText = l10n.makeOffline;
-  final renameSongText = l10n.renameSong;
 
   return [
     if (showQueueActions)
@@ -99,39 +94,13 @@ List<PopupMenuEntry<String>> _buildSongMenuItems({
         label: l10n.startSongRadio,
         colorScheme: colorScheme,
       ),
-    if (!offlineMode.value)
-      PopupMenuItem<String>(
-        value: 'like',
-        child: ValueListenableBuilder<bool>(
-          valueListenable: songLikeStatus,
-          builder: (_, value, __) {
-            return Row(
-              children: [
-                Icon(
-                  _SongBarState.likeStatusToIconMapper[value],
-                  color: colorScheme.primary,
-                ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    value ? removeFromLikedSongsText : addToLikedSongsText,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: colorScheme.onSurface),
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
-    if (canRename)
-      buildPopupMenuItem<String>(
-        value: 'rename',
-        icon: FluentIcons.edit_24_regular,
-        label: renameSongText,
-        colorScheme: colorScheme,
-      ),
+    // Rename is available for every song, in every list; the chosen
+    // name is stored globally (see song_name_overrides.dart).
+    ...buildSongRenameMenuItems(
+      context: context,
+      colorScheme: colorScheme,
+      ytid: ytid,
+    ),
     if (canRemove)
       buildPopupMenuItem<String>(
         value: 'remove',
@@ -156,27 +125,49 @@ List<PopupMenuEntry<String>> _buildSongMenuItems({
     if (!offlineMode.value || songOfflineStatus.value)
       PopupMenuItem<String>(
         value: 'offline',
-        child: ValueListenableBuilder<bool>(
-          valueListenable: songOfflineStatus,
-          builder: (_, value, __) {
-            return Row(
-              children: [
-                Icon(
-                  value
-                      ? FluentIcons.cloud_dismiss_24_regular
-                      : FluentIcons.cloud_arrow_down_24_regular,
-                  color: colorScheme.primary,
-                ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    value ? removeOfflineText : makeOfflineText,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: colorScheme.onSurface),
-                  ),
-                ),
-              ],
+        child: ValueListenableBuilder<Set<String>>(
+          valueListenable: downloadingSongIds,
+          builder: (_, downloadingIds, __) {
+            final isDownloading = downloadingIds.contains(ytid);
+            return ValueListenableBuilder<bool>(
+              valueListenable: songOfflineStatus,
+              builder: (_, value, __) {
+                return Row(
+                  children: [
+                    if (isDownloading)
+                      SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: Center(
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: colorScheme.primary,
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      Icon(
+                        value
+                            ? FluentIcons.checkmark_24_filled
+                            : FluentIcons.cloud_arrow_down_24_regular,
+                        color: colorScheme.primary,
+                      ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        value ? removeOfflineText : makeOfflineText,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: colorScheme.onSurface),
+                      ),
+                    ),
+                  ],
+                );
+              },
             );
           },
         ),
@@ -189,11 +180,9 @@ Future<void> _handleSongMenuAction({
   required String value,
   required dynamic song,
   required String ytid,
-  required ValueNotifier<bool> songLikeStatus,
   required ValueNotifier<bool> songOfflineStatus,
-  required ValueNotifier<bool> songDownloadStatus,
   VoidCallback? onRemove,
-  FutureOr<void> Function()? onRename,
+  VoidCallback? onRenamed,
 }) async {
   switch (value) {
     case 'play_next':
@@ -205,9 +194,10 @@ Future<void> _handleSongMenuAction({
       );
       break;
     case 'go_to_artist':
-      final artistName = song is Map
-          ? (song['artist']?.toString().trim() ?? '')
-          : '';
+      // Search by the original artist, not a user-chosen display name.
+      final artistName =
+          songNameOverrideFor(ytid)?['originalArtist']?.trim() ??
+          (song is Map ? (song['artist']?.toString().trim() ?? '') : '');
       if (artistName.isEmpty) return;
       unawaited(
         context.push(
@@ -227,28 +217,19 @@ Future<void> _handleSongMenuAction({
     case 'song_radio':
       if (song is Map) await startSongRadio(context, song);
       break;
-    case 'like':
-      final newValue = !songLikeStatus.value;
-      songLikeStatus.value = newValue;
-      showToast(
-        context,
-        newValue
-            ? context.l10n!.addedToLikedSongs
-            : context.l10n!.removedFromLikedSongs,
-        duration: const Duration(seconds: 1),
-      );
-      try {
-        await updateSongLikeStatus(ytid, newValue, songData: song);
-      } catch (e) {
-        logger.log('Error updating song like status', error: e);
-        songLikeStatus.value = !newValue;
-      }
-      break;
     case 'remove':
       onRemove?.call();
       break;
-    case 'rename':
-      await onRename?.call();
+    case songRenameMenuValue:
+    case songRestoreNameMenuValue:
+      await handleSongRenameMenuAction(
+        context: context,
+        value: value,
+        ytid: ytid,
+        title: song is Map ? (song['title']?.toString() ?? '') : '',
+        artist: song is Map ? (song['artist']?.toString() ?? '') : '',
+        onRenamed: onRenamed,
+      );
       break;
     case 'add_to_playlist':
       showAddToPlaylistDialog(context, song: song);
@@ -266,7 +247,6 @@ Future<void> _handleSongMenuAction({
         song,
         ytid,
         songOfflineStatus,
-        songDownloadStatus,
       );
       break;
   }
@@ -277,8 +257,10 @@ Future<void> _toggleSongOfflineStatus(
   dynamic song,
   String ytid,
   ValueNotifier<bool> songOfflineStatus,
-  ValueNotifier<bool> songDownloadStatus,
 ) async {
+  // Already downloading (menu, player or playlist download): a second
+  // tap must not start a duplicate download.
+  if (isSongDownloading(ytid)) return;
   final originalValue = songOfflineStatus.value;
 
   try {
@@ -291,19 +273,17 @@ Future<void> _toggleSongOfflineStatus(
         showToast(context, context.l10n!.songRemovedFromOffline);
       }
     } else {
-      songDownloadStatus.value = true;
+      // Spinner comes from downloadingSongIds, set inside makeSongOffline.
       success = await makeSongOffline(song);
       if (success && context.mounted) {
         showToast(context, context.l10n!.songAddedToOffline);
       }
-      songDownloadStatus.value = false;
     }
 
     if (!success) {
       songOfflineStatus.value = originalValue;
     }
   } catch (e) {
-    songDownloadStatus.value = false;
     songOfflineStatus.value = originalValue;
     logger.log('Error toggling offline status', error: e);
     if (context.mounted) {
@@ -322,7 +302,6 @@ class SongBar extends StatefulWidget {
     this.isRecentSong,
     this.onRemove,
     this.borderRadius = BorderRadius.zero,
-    this.isFromLikedSongs = false,
     this.showQueueActions = true,
     this.showPlayTime = false,
     this.playlistId,
@@ -343,7 +322,7 @@ class SongBar extends StatefulWidget {
   final bool showMusicDuration;
   final bool showPlayTime;
   final BorderRadius borderRadius;
-  final bool isFromLikedSongs;
+
   final bool showQueueActions;
   final String? playlistId;
   final VoidCallback? onRenamed;
@@ -362,14 +341,7 @@ class SongBar extends StatefulWidget {
 }
 
 class _SongBarState extends State<SongBar> {
-  static const likeStatusToIconMapper = {
-    true: FluentIcons.heart_off_24_regular,
-    false: FluentIcons.heart_24_regular,
-  };
-
-  late final ValueNotifier<bool> _songLikeStatus;
   late final ValueNotifier<bool> _songOfflineStatus;
-  late final ValueNotifier<bool> _songDownloadStatus;
   late String _songTitle;
   late String _songArtist;
   late final String? _artworkPath;
@@ -380,9 +352,15 @@ class _SongBarState extends State<SongBar> {
   void initState() {
     super.initState();
 
-    // Cache frequently accessed values
-    _songTitle = widget.song['title'] ?? '';
-    _songArtist = widget.song['artist']?.toString() ?? '';
+    // Cache frequently accessed values. Title/artist are the displayed
+    // name: a user-chosen rename (song_name_overrides.dart) wins over
+    // the stored/original name in the song map.
+    _ytid = widget.song['ytid']?.toString() ?? '';
+    _songTitle = displaySongTitle(_ytid, widget.song['title'] ?? '');
+    _songArtist = displaySongArtist(
+      _ytid,
+      widget.song['artist']?.toString() ?? '',
+    );
     _artworkPath = _firstNonEmptyString([
       widget.song['artworkPath'],
       widget.song['artWorkPath'],
@@ -394,21 +372,27 @@ class _SongBarState extends State<SongBar> {
           widget.song['highResImage'],
         ]) ??
         '';
-    _ytid = widget.song['ytid'] ?? '';
 
     // Initialize ValueNotifiers only once
-    _songLikeStatus = ValueNotifier(isSongAlreadyLiked(_ytid));
     final isOffline = isSongAlreadyOffline(_ytid);
     _songOfflineStatus = ValueNotifier(isOffline);
-    _songDownloadStatus = ValueNotifier(false);
-    userLikedSongsList.addListener(_syncLikeStatus);
     userOfflineSongs.addListener(_syncOfflineStatus);
+    songNameOverrides.addListener(_syncSongName);
   }
 
-  void _syncLikeStatus() {
-    final newStatus = isSongAlreadyLiked(_ytid);
-    if (_songLikeStatus.value != newStatus) {
-      _songLikeStatus.value = newStatus;
+  /// A rename/restore anywhere updates this row immediately, even if
+  /// the underlying song map still carries the original name.
+  void _syncSongName() {
+    final newTitle = displaySongTitle(_ytid, widget.song['title'] ?? '');
+    final newArtist = displaySongArtist(
+      _ytid,
+      widget.song['artist']?.toString() ?? '',
+    );
+    if (mounted && (_songTitle != newTitle || _songArtist != newArtist)) {
+      setState(() {
+        _songTitle = newTitle;
+        _songArtist = newArtist;
+      });
     }
   }
 
@@ -423,9 +407,12 @@ class _SongBarState extends State<SongBar> {
   void didUpdateWidget(SongBar oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    // Update cached title and artist if they changed
-    final newTitle = widget.song['title'] ?? '';
-    final newArtist = widget.song['artist']?.toString() ?? '';
+    // Update cached (displayed) title and artist if they changed
+    final newTitle = displaySongTitle(_ytid, widget.song['title'] ?? '');
+    final newArtist = displaySongArtist(
+      _ytid,
+      widget.song['artist']?.toString() ?? '',
+    );
 
     if (_songTitle != newTitle || _songArtist != newArtist) {
       setState(() {
@@ -437,11 +424,9 @@ class _SongBarState extends State<SongBar> {
 
   @override
   void dispose() {
-    userLikedSongsList.removeListener(_syncLikeStatus);
     userOfflineSongs.removeListener(_syncOfflineStatus);
-    _songLikeStatus.dispose();
+    songNameOverrides.removeListener(_syncSongName);
     _songOfflineStatus.dispose();
-    _songDownloadStatus.dispose();
     super.dispose();
   }
 
@@ -515,11 +500,9 @@ class _SongBarState extends State<SongBar> {
                     value: value,
                     song: widget.song,
                     ytid: _ytid,
-                    songLikeStatus: _songLikeStatus,
                     songOfflineStatus: _songOfflineStatus,
-                    songDownloadStatus: _songDownloadStatus,
                     onRemove: widget.onRemove,
-                    onRename: () => _handleRenameSong(context),
+                    onRenamed: widget.onRenamed,
                   ),
                   itemBuilder: (context) =>
                       _buildMenuItems(context, colorScheme),
@@ -557,9 +540,9 @@ class _SongBarState extends State<SongBar> {
     final isDurationAvailable =
         widget.showMusicDuration && widget.song['duration'] != null;
 
-    return ValueListenableBuilder<bool>(
-      valueListenable: _songDownloadStatus,
-      builder: (context, isDownloading, _) => Stack(
+    return ValueListenableBuilder<Set<String>>(
+      valueListenable: downloadingSongIds,
+      builder: (context, downloadingIds, _) => Stack(
         alignment: Alignment.center,
         children: [
           _ArtworkDisplay(
@@ -569,10 +552,9 @@ class _SongBarState extends State<SongBar> {
             isDurationAvailable: isDurationAvailable,
             colorScheme: colorScheme,
             offlineStatus: _songOfflineStatus,
-            likeStatus: _songLikeStatus,
             duration: widget.song['duration'],
           ),
-          if (isDownloading)
+          if (downloadingIds.contains(_ytid))
             Positioned.fill(
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(10),
@@ -605,77 +587,17 @@ class _SongBarState extends State<SongBar> {
     );
   }
 
-  void _handleRenameSong(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (context) => RenameSongDialog(
-        currentTitle: _songTitle,
-        currentArtist: _songArtist,
-        onRename: (newTitle, newArtist) {
-          _renameSong(newTitle, newArtist, context);
-        },
-      ),
-    );
-  }
-
-  Future<void> _renameSong(
-    String newTitle,
-    String newArtist,
-    BuildContext context,
-  ) async {
-    try {
-      if (widget.isFromLikedSongs) {
-        await renameSongInLikedSongs(_ytid, newTitle, newArtist);
-        widget.song['title'] = newTitle;
-        widget.song['artist'] = newArtist;
-        if (context.mounted) {
-          setState(() {
-            _songTitle = newTitle;
-            _songArtist = newArtist;
-          });
-          showToast(context, context.l10n!.settingChangedMsg);
-        }
-      } else if (widget.playlistId != null) {
-        await renameSongInPlaylist(
-          widget.playlistId,
-          _ytid,
-          newTitle,
-          newArtist,
-        );
-        widget.song['title'] = newTitle;
-        widget.song['artist'] = newArtist;
-        if (context.mounted) {
-          setState(() {
-            _songTitle = newTitle;
-            _songArtist = newArtist;
-          });
-          showToast(context, context.l10n!.settingChangedMsg);
-          widget.onRenamed?.call();
-        }
-      }
-    } catch (e, stackTrace) {
-      logger.log('Error renaming song', error: e, stackTrace: stackTrace);
-      if (context.mounted) {
-        showToast(context, context.l10n!.error);
-      }
-    }
-  }
-
   List<PopupMenuEntry<String>> _buildMenuItems(
     BuildContext context,
     ColorScheme colorScheme,
   ) {
-    final canRename = widget.isFromLikedSongs || widget.playlistId != null;
-
     return _buildSongMenuItems(
       context: context,
       colorScheme: colorScheme,
-      songLikeStatus: _songLikeStatus,
       songOfflineStatus: _songOfflineStatus,
-      songDownloadStatus: _songDownloadStatus,
       showQueueActions: widget.showQueueActions,
+      ytid: _ytid,
       isRecentSong: widget.isRecentSong == true,
-      canRename: canRename,
       canRemove: widget.onRemove != null,
       showGoToArtist: !offlineMode.value && _songArtist.isNotEmpty,
       showSongRadio:
@@ -803,19 +725,7 @@ class _OfflineArtwork extends StatelessWidget {
             Positioned(
               top: 3,
               right: 3,
-              child: Container(
-                width: 20,
-                height: 20,
-                decoration: BoxDecoration(
-                  color: colorScheme.tertiaryContainer,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  FluentIcons.cloud_off_24_filled,
-                  size: 11,
-                  color: colorScheme.onTertiaryContainer,
-                ),
-              ),
+              child: _DownloadedBadge(colorScheme: colorScheme),
             ),
           ],
         ),
@@ -832,7 +742,6 @@ class _OnlineArtwork extends StatelessWidget {
     required this.colorScheme,
     required this.duration,
     required this.isOffline,
-    required this.isLiked,
   });
 
   final String lowResImageUrl;
@@ -841,7 +750,6 @@ class _OnlineArtwork extends StatelessWidget {
   final ColorScheme colorScheme;
   final dynamic duration;
   final bool isOffline;
-  final bool isLiked;
 
   @override
   Widget build(BuildContext context) {
@@ -877,37 +785,7 @@ class _OnlineArtwork extends StatelessWidget {
                     Positioned(
                       top: 3,
                       right: 3,
-                      child: Container(
-                        width: 20,
-                        height: 20,
-                        decoration: BoxDecoration(
-                          color: colorScheme.tertiaryContainer,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          FluentIcons.cloud_off_24_filled,
-                          size: 11,
-                          color: colorScheme.onTertiaryContainer,
-                        ),
-                      ),
-                    )
-                  else if (isLiked)
-                    Positioned(
-                      top: 3,
-                      right: 3,
-                      child: Container(
-                        width: 20,
-                        height: 20,
-                        decoration: BoxDecoration(
-                          color: colorScheme.primaryContainer,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          FluentIcons.heart_24_filled,
-                          size: 11,
-                          color: colorScheme.onPrimaryContainer,
-                        ),
-                      ),
+                      child: _DownloadedBadge(colorScheme: colorScheme),
                     ),
                 ],
               ),
@@ -951,7 +829,6 @@ class _ArtworkDisplay extends StatelessWidget {
     required this.isDurationAvailable,
     required this.colorScheme,
     required this.offlineStatus,
-    required this.likeStatus,
     required this.duration,
   });
 
@@ -961,7 +838,6 @@ class _ArtworkDisplay extends StatelessWidget {
   final bool isDurationAvailable;
   final ColorScheme colorScheme;
   final ValueListenable<bool> offlineStatus;
-  final ValueListenable<bool> likeStatus;
   final dynamic duration;
 
   @override
@@ -977,21 +853,40 @@ class _ArtworkDisplay extends StatelessWidget {
           );
         }
 
-        return ValueListenableBuilder<bool>(
-          valueListenable: likeStatus,
-          builder: (_, isLiked, __) {
-            return _OnlineArtwork(
-              lowResImageUrl: lowResImageUrl,
-              size: size,
-              isDurationAvailable: isDurationAvailable,
-              colorScheme: colorScheme,
-              duration: duration,
-              isOffline: isOffline,
-              isLiked: isLiked,
-            );
-          },
+        return _OnlineArtwork(
+          lowResImageUrl: lowResImageUrl,
+          size: size,
+          isDurationAvailable: isDurationAvailable,
+          colorScheme: colorScheme,
+          duration: duration,
+          isOffline: isOffline,
         );
       },
+    );
+  }
+}
+
+/// Marks a song that is fully downloaded: filled green circle with a
+/// checkmark, so "downloaded" reads at a glance in every song list.
+class _DownloadedBadge extends StatelessWidget {
+  const _DownloadedBadge({required this.colorScheme});
+
+  final ColorScheme colorScheme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 20,
+      height: 20,
+      decoration: BoxDecoration(
+        color: colorScheme.primary,
+        shape: BoxShape.circle,
+      ),
+      child: Icon(
+        FluentIcons.checkmark_24_filled,
+        size: 12,
+        color: colorScheme.onPrimary,
+      ),
     );
   }
 }

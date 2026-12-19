@@ -23,7 +23,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:musify/theme/app_typography.dart';
 import 'package:musify/theme/liquid_glass.dart';
 
-/// A glassmorphism snackbar with Liquid Glass styling.
+/// A snackbar with a fully opaque solid surface.
 class GlassSnackBar extends SnackBar {
   const GlassSnackBar({super.content = const SizedBox(),
     super.key,
@@ -35,7 +35,7 @@ class GlassSnackBar extends SnackBar {
     this.behavior = SnackBarBehavior.floating,
     this.margin = const EdgeInsets.all(16),
     this.borderRadius = 16,
-    this.opacity = 0.09,
+    this.opacity = 1.0,
   });
 
   final String message;
@@ -55,8 +55,9 @@ class GlassSnackBar extends SnackBar {
     return SnackBar(
       content: LiquidGlassContainer(
         radius: borderRadius,
-        // Deckend genug fuer lesbaren Text ueber Inhalten (A1/A2).
-        opacity: opacity < 0.5 ? 0.95 : opacity,
+        // Komplett deckende Volltonfarbe: Pop-ups sind nie
+        // transparent, Text bleibt ueber jedem Inhalt lesbar.
+        opacity: opacity < 1.0 ? 1.0 : opacity,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -108,6 +109,8 @@ class GlassSnackBar extends SnackBar {
       behavior: behavior,
       margin: margin,
       duration: duration,
+      // Nur die SnackBar-Huelle ist transparent; die sichtbare
+      // Flaeche ist der deckende Container im Content.
       backgroundColor: Colors.transparent,
       elevation: 0,
       dismissDirection: DismissDirection.horizontal,
@@ -125,7 +128,7 @@ class GlassSnackBar extends SnackBar {
     SnackBarBehavior behavior = SnackBarBehavior.floating,
     EdgeInsetsGeometry margin = const EdgeInsets.all(16),
     double borderRadius = 16,
-    double opacity = 0.09,
+    double opacity = 1.0,
   }) {
     ScaffoldMessenger.of(context).showSnackBar(
       GlassSnackBar(
@@ -143,7 +146,7 @@ class GlassSnackBar extends SnackBar {
   }
 }
 
-/// A glassmorphism toast-like snackbar (no action, auto-dismiss).
+/// A toast-like snackbar (no action, auto-dismiss), fully opaque.
 class GlassToast extends SnackBar {
   const GlassToast({super.content = const SizedBox(),
     super.key,
@@ -151,7 +154,7 @@ class GlassToast extends SnackBar {
     this.icon,
     this.duration = const Duration(seconds: 3),
     this.borderRadius = 16,
-    this.opacity = 0.09,
+    this.opacity = 1.0,
   });
 
   final String message;
@@ -167,7 +170,7 @@ class GlassToast extends SnackBar {
     return SnackBar(
       content: LiquidGlassContainer(
         radius: borderRadius,
-        opacity: opacity < 0.5 ? 0.95 : opacity,
+        opacity: opacity < 1.0 ? 1.0 : opacity,
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -191,6 +194,8 @@ class GlassToast extends SnackBar {
       behavior: SnackBarBehavior.floating,
       margin: const EdgeInsets.all(16),
       duration: duration,
+      // Nur die SnackBar-Huelle ist transparent; die sichtbare
+      // Flaeche ist der deckende Container im Content.
       backgroundColor: Colors.transparent,
       elevation: 0,
       dismissDirection: DismissDirection.horizontal,
@@ -204,7 +209,7 @@ class GlassToast extends SnackBar {
     Widget? icon,
     Duration duration = const Duration(seconds: 3),
     double borderRadius = 16,
-    double opacity = 0.09,
+    double opacity = 1.0,
   }) {
     ScaffoldMessenger.of(context).showSnackBar(
       GlassToast(
@@ -218,7 +223,7 @@ class GlassToast extends SnackBar {
   }
 }
 
-/// A success-themed glass snackbar.
+/// A success-themed opaque snackbar.
 class GlassSuccessSnackBar extends GlassSnackBar {
   const GlassSuccessSnackBar({
     super.key,
@@ -252,7 +257,7 @@ class GlassSuccessSnackBar extends GlassSnackBar {
   }
 }
 
-/// An error-themed glass snackbar.
+/// An error-themed opaque snackbar.
 class GlassErrorSnackBar extends GlassSnackBar {
   const GlassErrorSnackBar({
     super.key,
@@ -286,7 +291,7 @@ class GlassErrorSnackBar extends GlassSnackBar {
   }
 }
 
-/// An info-themed glass snackbar.
+/// An info-themed opaque snackbar.
 class GlassInfoSnackBar extends GlassSnackBar {
   const GlassInfoSnackBar({
     super.key,

@@ -20,12 +20,9 @@
  */
 
 import 'package:material_ui/material_ui.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:musify/common/widgets/glass_widgets.dart';
 import 'package:musify/extensions/l10n.dart';
-import 'package:musify/main.dart';
 import 'package:musify/theme/liquid_glass.dart';
-import 'package:musify/widgets/mini_player.dart';
 
 class RenameSongDialog extends StatefulWidget {
   const RenameSongDialog({
@@ -66,10 +63,6 @@ class _RenameSongDialogState extends State<RenameSongDialog> {
     final newArtist = _artistController.text.trim();
 
     if (newTitle.isEmpty || newArtist.isEmpty) {
-      final isMiniPlayerVisible = audioHandler.mediaItem.value != null;
-      final bottomMargin =
-          12.0 + (isMiniPlayerVisible ? MiniPlayer.heightFor(context) : 0.0);
-
       GlassErrorSnackBar.show(
         context,
         message: context.l10n!.fieldsNotEmpty,

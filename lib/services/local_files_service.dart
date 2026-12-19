@@ -487,6 +487,35 @@ Future<void> refreshLocalFileArtworks() async {
   }
 }
 
+/// Renames the stored entry (display name only, the file itself and its
+/// embedded metadata stay untouched). Returns false if there is no such
+/// entry or nothing changed.
+Future<bool> renameLocalFileEntry(String id, String title, String artist) =>
+    _serialized(() async {
+      var changed = false;
+      final updated = <Map>[
+        for (final file in localFiles.value)
+          if (file['ytid'] == id &&
+              (file['title'] != title || file['artist'] != artist))
+            () {
+              changed = true;
+              return Map<String, dynamic>.from(file)
+                ..['title'] = title
+                ..['artist'] = artist;
+            }()
+          else
+            file,
+      ];
+      if (!changed) return false;
+      try {
+        await Hive.box('userNoBackup').put(_storageKey, updated);
+      } catch (_) {
+        return false;
+      }
+      localFiles.value = updated;
+      return true;
+    });
+
 /// Removes an entry without touching the original file on the device.
 Future<void> removeLocalFile(String id) => _serialized(() async {
   final removed = [

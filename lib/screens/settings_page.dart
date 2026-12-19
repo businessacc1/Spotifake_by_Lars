@@ -36,7 +36,6 @@ import 'package:musify/services/playlist_download_service.dart';
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/router_service.dart';
 import 'package:musify/services/settings_manager.dart';
-import 'package:musify/services/update_manager.dart';
 import 'package:musify/theme/app_themes.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/listening_stats_utils.dart';
@@ -175,22 +174,6 @@ class SettingsPage extends StatelessWidget {
             );
           },
         ),
-        if (!isFdroidBuild && isMobilePlatform)
-          ValueListenableBuilder<bool?>(
-            valueListenable: shouldWeCheckUpdates,
-            builder: (_, value, __) {
-              return CustomBar(
-                context.l10n!.automaticUpdateChecks,
-                FluentIcons.arrow_sync_24_regular,
-                clean: true,
-                trailing: Switch(
-                  value: value ?? false,
-                  onChanged: (value) =>
-                      _toggleAutomaticUpdateChecks(context, value),
-                ),
-              );
-            },
-          ),
       ],
     );
   }
@@ -226,56 +209,117 @@ class SettingsPage extends StatelessWidget {
             );
           },
         ),
-        CustomBar(
-          context.l10n!.sportStart,
-          FluentIcons.play_circle_24_filled,
-          clean: true,
-          description: context.l10n!.sportStartDescription,
-          onTap: () => startSportMode(context),
+        // App-Auswahl (v5.3.0 Punkt 15): Preset, keine App oder
+        // eigene Eingabe. Reaktiv auf ID + eigene Eingabe, damit
+        // Beschreibung und Start-Zeile sofort stimmen.
+        ValueListenableBuilder<String>(
+          valueListenable: sportAppId,
+          builder: (_, __, ___) {
+            return ValueListenableBuilder<String>(
+              valueListenable: sportAppCustom,
+              builder: (_, __, ___) {
+                final appLabel = sportAppLabel(context);
+                return Column(
+                  children: [
+                    CustomBar(
+                      context.l10n!.sportApp,
+                      FluentIcons.apps_list_24_filled,
+                      clean: true,
+                      description: appLabel,
+                      trailing: const Icon(
+                        FluentIcons.chevron_right_24_regular,
+                        size: 22,
+                      ),
+                      onTap: () async {
+                        final saved = await showSportAppPicker(context);
+                        if (saved && context.mounted) {
+                          showToast(context, context.l10n!.sportAppSaved);
+                        }
+                      },
+                    ),
+                    CustomBar(
+                      context.l10n!.sportStart,
+                      FluentIcons.play_circle_24_filled,
+                      clean: true,
+                      description: sportAppId.value == sportAppNoneId
+                          ? context.l10n!.sportStartDescriptionNoApp
+                          : context.l10n!.sportStartDescription(appLabel),
+                      onTap: () => startSportMode(context),
+                    ),
+                  ],
+                );
+              },
+            );
+          },
         ),
       ],
     );
   }
 
   Widget _buildStatisticsSection(BuildContext context) {
-    final year = listeningStatsService.year;
-    final totalSeconds = listeningStatsService.yearTotalSeconds;
-    final minutes = listeningStatsDisplayMinutes(
-      totalSeconds,
-      hasQualifiedSongs: listeningStatsService.yearTopSongs().isNotEmpty,
-    );
-    final topSongs = listeningStatsService.yearTopSongs(limit: 3);
+    // Live from listeningStatsService: rebuilds whenever the stats
+    // change (revision), so spline/year total/top songs and the
+    // Wrapped entry never show a cached snapshot.
+    return ValueListenableBuilder<int>(
+      valueListenable: listeningStatsService.revision,
+      builder: (context, _, __) {
+        final year = listeningStatsService.year;
+        final totalSeconds = listeningStatsService.yearTotalSeconds;
+        final minutes = listeningStatsDisplayMinutes(
+          totalSeconds,
+          hasQualifiedSongs: listeningStatsService.yearTopSongs().isNotEmpty,
+        );
+        final topSongs = listeningStatsService.yearTopSongs(limit: 3);
 
-    return Column(
-      children: [
-        SectionHeader(
-          title: context.l10n!.statistics,
-          icon: FluentIcons.data_usage_24_filled,
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-          child: ListeningSplineChart(
-            monthlyMinutes: listeningStatsService.monthlyListeningMinutes,
-          ),
-        ),
-        CustomBar(
-          context.l10n!.statisticsYearTotal(year.toString()),
-          FluentIcons.clock_24_regular,
-          clean: true,
-          description: '$minutes ${context.l10n!.minutesListened}',
-        ),
-        CustomBar(
-          context.l10n!.topSongs,
-          FluentIcons.music_note_1_24_regular,
-          clean: true,
-          description: topSongs.isEmpty
-              ? null
-              : topSongs
-                    .map((s) => s['title']?.toString() ?? '')
-                    .where((t) => t.isNotEmpty)
-                    .join(', '),
-        ),
-      ],
+        return Column(
+          children: [
+            SectionHeader(
+              title: context.l10n!.statistics,
+              icon: FluentIcons.data_usage_24_filled,
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+              child: ListeningSplineChart(
+                monthlyMinutes: listeningStatsService.monthlyListeningMinutes,
+              ),
+            ),
+            CustomBar(
+              context.l10n!.statisticsYearTotal(year.toString()),
+              FluentIcons.clock_24_regular,
+              clean: true,
+              description: '$minutes ${context.l10n!.minutesListened}',
+            ),
+            CustomBar(
+              context.l10n!.topSongs,
+              FluentIcons.music_note_1_24_regular,
+              clean: true,
+              description: topSongs.isEmpty
+                  ? null
+                  : topSongs
+                        .map((s) => s['title']?.toString() ?? '')
+                        .where((t) => t.isNotEmpty)
+                        .join(', '),
+            ),
+            // Wrapped lives only here (v5.3.0): always available with
+            // the current year's live data, no annual-window gate and
+            // no entry on Home anymore.
+            CustomBar(
+              context.l10n!.wrappedOpen(year.toString()),
+              FluentIcons.sparkle_24_filled,
+              clean: true,
+              description: context.l10n!.statisticsDescription,
+              trailing: const Icon(
+                FluentIcons.chevron_right_24_regular,
+                size: 22,
+              ),
+              onTap: () {
+                listeningStatsService.recordListeningSessionProgress();
+                context.push(NavigationManager.wrappedPath);
+              },
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -519,13 +563,6 @@ class SettingsPage extends StatelessWidget {
             }
           },
         ),
-        if (!isFdroidBuild && isMobilePlatform)
-          CustomBar(
-            context.l10n!.downloadAppUpdate,
-            FluentIcons.arrow_download_24_regular,
-            clean: true,
-            onTap: checkAppUpdates,
-          ),
       ],
     );
   }
@@ -582,12 +619,6 @@ class SettingsPage extends StatelessWidget {
   void _toggleAutoPlayNext(BuildContext context, bool value) {
     addOrUpdateData<bool>('settings', 'playNextSongAutomatically', value);
     playNextSongAutomatically.value = value;
-    showToast(context, context.l10n!.settingChangedMsg);
-  }
-
-  void _toggleAutomaticUpdateChecks(BuildContext context, bool value) {
-    addOrUpdateData<bool>('settings', 'shouldWeCheckUpdates', value);
-    shouldWeCheckUpdates.value = value;
     showToast(context, context.l10n!.settingChangedMsg);
   }
 

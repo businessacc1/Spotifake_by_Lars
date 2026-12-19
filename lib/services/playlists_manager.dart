@@ -33,6 +33,7 @@ import 'package:musify/services/playlist_download_service.dart';
 import 'package:musify/services/proxy_manager.dart';
 import 'package:musify/services/router_service.dart';
 import 'package:musify/services/settings_manager.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/formatter.dart';
@@ -344,11 +345,14 @@ String addSongInCustomPlaylist(
     )) {
       return context.l10n!.songAlreadyInPlaylist;
     }
+    // Store a copy carrying the user-chosen name if the song was renamed.
+    final songToAdd = Map<String, dynamic>.from(song);
+    applySongNameOverride(songToAdd);
     if (indexToInsert != null) {
       final safeIndex = indexToInsert.clamp(0, playlistSongs.length);
-      playlistSongs.insert(safeIndex, song);
+      playlistSongs.insert(safeIndex, songToAdd);
     } else {
-      playlistSongs.add(song);
+      playlistSongs.add(songToAdd);
     }
     if (isFromFolder) {
       unawaited(
@@ -406,8 +410,10 @@ String addSongsInCustomPlaylist(
         (playlistElement) => playlistElement['ytid'] == song['ytid'],
       );
       if (!alreadyExists) {
-        playlistSongs.add(song);
-        newSongs.add(song);
+        final songToAdd = Map<String, dynamic>.from(song as Map);
+        applySongNameOverride(songToAdd);
+        playlistSongs.add(songToAdd);
+        newSongs.add(songToAdd);
       }
     }
 

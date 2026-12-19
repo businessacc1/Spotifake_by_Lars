@@ -29,7 +29,7 @@ class GlassBottomSheet extends StatelessWidget {
     super.key,
     required this.child,
     this.radius = 28,
-    this.opacity = 0.09,
+    this.opacity = 1.0,
     this.padding = const EdgeInsets.all(24),
     this.enableDrag = true,
     this.isDismissible = true,
@@ -64,7 +64,7 @@ class GlassBottomSheet extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (showDragHandle) _DragHandle(opacity: opacity),
+              if (showDragHandle) const _DragHandle(),
               Flexible(
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
@@ -90,17 +90,21 @@ class GlassBottomSheet extends StatelessWidget {
     required BuildContext context,
     required Widget child,
     double radius = 28,
-    double opacity = 0.09,
+    double opacity = 1.0,
     EdgeInsetsGeometry padding = const EdgeInsets.all(24),
     bool enableDrag = true,
     bool isDismissible = true,
     bool showDragHandle = true,
     Color? barrierColor,
   }) {
+    final theme = Theme.of(context);
     return showModalBottomSheet<T>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      // Deckende Volltonfarbe auch auf der Sheet-Huelle selbst.
+      backgroundColor: theme.brightness == Brightness.light
+          ? theme.colorScheme.surfaceContainerLow
+          : ultraDarkElevated,
       barrierColor: barrierColor ?? Colors.black54,
       enableDrag: enableDrag,
       isDismissible: isDismissible,
@@ -121,25 +125,25 @@ class GlassBottomSheet extends StatelessWidget {
 }
 
 class _DragHandle extends StatelessWidget {
-  const _DragHandle({required this.opacity});
-
-  final double opacity;
+  const _DragHandle();
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Center(
         child: LiquidGlassContainer(
           radius: 3,
-          opacity: opacity + 0.02,
+          color: colorScheme.surfaceContainerHigh,
+          opacity: 1.0,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           child: Container(
             width: 36,
             height: 5,
             decoration: BoxDecoration(
-              color: glassBorder,
+              color: colorScheme.onSurfaceVariant,
               borderRadius: BorderRadius.circular(3),
             ),
           ),
@@ -158,7 +162,7 @@ class GlassActionSheet extends StatelessWidget {
     required this.actions,
     this.cancelAction,
     this.radius = 28,
-    this.opacity = 0.09,
+    this.opacity = 1.0,
   });
 
   final String? title;
@@ -295,7 +299,9 @@ class GlassActionSheetAction extends StatelessWidget {
       case _ActionSheetActionVariant.secondary:
         return LiquidGlassContainer(
           radius: 16,
-          opacity: 0.06,
+          // Deckende Volltonfarbe, abgesetzt von der Sheetflaeche.
+          color: colorScheme.surfaceContainerHigh,
+          opacity: 1.0,
           padding: const EdgeInsets.symmetric(vertical: 12),
           child: Material(
             color: Colors.transparent,

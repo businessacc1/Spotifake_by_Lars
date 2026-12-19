@@ -319,7 +319,13 @@ class _ImportSpotifyPlaylistPageState extends State<ImportSpotifyPlaylistPage> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: Text(context.l10n!.importSpotifyPlaylistTitle)),
+      appBar: AppBar(
+        title: Text(
+          context.l10n!.importSpotifyPlaylistTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         child: Column(
@@ -395,6 +401,8 @@ class _ImportSpotifyPlaylistPageState extends State<ImportSpotifyPlaylistPage> {
                 _isImporting
                     ? context.l10n!.spotifyPlaylistImporting
                     : context.l10n!.importPlaylist,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
             if (_isImporting && _totalCount > 0) ...[

@@ -26,7 +26,6 @@ import 'package:musify/constants/app_constants.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
 import 'package:musify/screens/user_songs_page.dart';
-import 'package:musify/screens/wrapped_page.dart';
 import 'package:musify/services/listening_stats_service.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/app_utils.dart';
@@ -264,7 +263,6 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
                 songs,
               ),
             ),
-          const WrappedButton(),
         ],
       ),
     );

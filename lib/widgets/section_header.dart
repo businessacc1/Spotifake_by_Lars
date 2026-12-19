@@ -49,16 +49,23 @@ class SectionHeader extends StatelessWidget {
             const SizedBox(width: 10),
           ],
           Expanded(
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: _accent,
-                fontSize: AppType.sizeTitleMedium,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.2,
-                height: 1.15,
+            // Einzeilig lesbar statt abgeschnitten (v5.3.0 Punkt 19):
+            // bei 360dp/grosser Schrift skaliert die Ueberschrift
+            // leicht herunter, statt per Ellipsis Text zu verlieren.
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                title,
+                maxLines: 1,
+                softWrap: false,
+                style: const TextStyle(
+                  color: _accent,
+                  fontSize: AppType.sizeTitleMedium,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.2,
+                  height: 1.15,
+                ),
               ),
             ),
           ),

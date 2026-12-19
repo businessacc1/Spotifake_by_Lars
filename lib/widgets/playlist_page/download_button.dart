@@ -98,10 +98,13 @@ class _PlaylistDownloadButtonState extends State<PlaylistDownloadButton> {
           if (_isOffline) {
             return IconButton.filled(
               icon: Icon(
-                FluentIcons.arrow_download_off_24_filled,
+                FluentIcons.checkmark_24_filled,
                 color: Theme.of(context).colorScheme.onPrimary,
               ),
               iconSize: 24,
+              style: IconButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.primary,
+              ),
               onPressed: () =>
                   showRemoveOfflinePlaylistDialog(context, playlistId),
               tooltip: context.l10n!.removeOffline,
@@ -147,29 +150,45 @@ class _PlaylistDownloadButtonState extends State<PlaylistDownloadButton> {
   }
 
   Widget _buildProgress(BuildContext context, DownloadProgress progress) {
-    return SizedBox(
-      width: 48,
-      height: 48,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          SizedBox(
-            width: 40,
-            height: 40,
-            child: CircularProgressIndicator(
-              value: progress.isCancelled ? null : progress.progress,
-              strokeWidth: 3,
-              backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-            ),
-          ),
-          if (!progress.isCancelled)
-            IconButton(
-              icon: const Icon(FluentIcons.dismiss_24_filled, size: 16),
-              onPressed: () =>
+    final colorScheme = Theme.of(context).colorScheme;
+    final percent = (progress.progress * 100).round();
+    return Tooltip(
+      message: context.l10n!.cancel,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: progress.isCancelled
+            ? null
+            : () =>
                   offlinePlaylistService.cancelDownload(context, playlistId),
-              tooltip: context.l10n!.cancel,
-            ),
-        ],
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              SizedBox(
+                width: 42,
+                height: 42,
+                child: CircularProgressIndicator(
+                  value: progress.isCancelled ? null : progress.progress,
+                  strokeWidth: 3,
+                  color: colorScheme.primary,
+                  backgroundColor: colorScheme.primaryContainer,
+                ),
+              ),
+              if (!progress.isCancelled)
+                Text(
+                  '$percent%',
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

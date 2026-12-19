@@ -18,6 +18,7 @@
 import 'dart:async';
 
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/main.dart';
@@ -26,11 +27,13 @@ import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/theme/liquid_glass.dart';
 import 'package:musify/utilities/flutter_toast.dart';
-import 'package:musify/utilities/url_launcher.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// Sport-Modus (v5.2 Zusatz): spielt die in den Einstellungen
-/// gewählte Playlist und öffnet danach Strava. Keine OAuth-/
-/// API-Integration, nur App-Start per Deep Link.
+/// gewählte Playlist und öffnet danach die gewählte App
+/// (v5.3.0 Punkt 15, Standard Strava). Keine OAuth-/API-
+/// Integration, nur App-Start per Paketname (Android, nativer
+/// Channel in MainActivity) oder Deep Link (url_launcher).
 
 /// Auswahl-Dialog für die Sport-Playlist. Gibt die gewählte
 /// Playlist-ID zurück oder null bei Abbruch/keinen Playlists.
@@ -176,20 +179,502 @@ Future<void> saveSportPlaylist(String? playlistId) async {
   await addOrUpdateData<String?>('settings', 'sportPlaylistId', playlistId);
 }
 
-/// Strava öffnen. false, wenn die App nicht gefunden wurde.
-Future<bool> _openStrava() async {
+/// Eine vordefinierte Sport-App (v5.3.0 Punkt 15).
+/// [deepLinks] werden der Reihe nach versucht, wenn der Start
+/// per [packageName] (Android) nicht klappt bzw. auf anderen
+/// Plattformen. Deep Links sind nicht auf Geräten verifiziert;
+/// der Paket-Start ist auf Android der verlässliche Weg.
+class SportAppOption {
+  const SportAppOption({
+    required this.id,
+    required this.name,
+    this.deepLinks = const [],
+    this.packageName,
+  });
+
+  final String id;
+
+  /// Markenname, wird nicht übersetzt.
+  final String name;
+  final List<String> deepLinks;
+  final String? packageName;
+}
+
+/// Gängige Apps für den Sport-Modus. Pakete/Schemes stehen auch
+/// in den <queries> der AndroidManifest.xml (Android 11+).
+const sportAppOptions = <SportAppOption>[
+  SportAppOption(
+    id: 'strava',
+    name: 'Strava',
+    deepLinks: ['strava://'],
+    packageName: 'com.strava',
+  ),
+  SportAppOption(
+    id: 'tiktok',
+    name: 'TikTok',
+    deepLinks: ['snssdk1233://'],
+    packageName: 'com.zhiliaoapp.musically',
+  ),
+  SportAppOption(
+    id: 'instagram',
+    name: 'Instagram',
+    deepLinks: ['instagram://app'],
+    packageName: 'com.instagram.android',
+  ),
+  SportAppOption(
+    id: 'youtube',
+    name: 'YouTube',
+    deepLinks: ['vnd.youtube://', 'youtube://'],
+    packageName: 'com.google.android.youtube',
+  ),
+  SportAppOption(
+    id: 'spotify',
+    name: 'Spotify',
+    deepLinks: ['spotify://'],
+    packageName: 'com.spotify.music',
+  ),
+  SportAppOption(
+    id: 'whatsapp',
+    name: 'WhatsApp',
+    deepLinks: ['whatsapp://'],
+    packageName: 'com.whatsapp',
+  ),
+  SportAppOption(
+    id: 'snapchat',
+    name: 'Snapchat',
+    deepLinks: ['snapchat://'],
+    packageName: 'com.snapchat.android',
+  ),
+  SportAppOption(
+    id: 'komoot',
+    name: 'Komoot',
+    deepLinks: ['komoot://'],
+    packageName: 'de.komoot.android',
+  ),
+  SportAppOption(
+    id: 'adidas_running',
+    name: 'Adidas Running',
+    deepLinks: ['runtastic://'],
+    packageName: 'com.runtastic.android',
+  ),
+  SportAppOption(
+    id: 'nike_run_club',
+    name: 'Nike Run Club',
+    deepLinks: ['nrc://'],
+    packageName: 'com.nike.plusgps',
+  ),
+  SportAppOption(
+    id: 'garmin_connect',
+    name: 'Garmin Connect',
+    deepLinks: ['garminconnect://'],
+    packageName: 'com.garmin.android.apps.connectmobile',
+  ),
+];
+
+/// Spezial-IDs neben den Presets: keine App / eigene Eingabe.
+const sportAppNoneId = 'none';
+const sportAppCustomId = 'custom';
+
+SportAppOption? sportAppById(String id) {
+  for (final option in sportAppOptions) {
+    if (option.id == id) return option;
+  }
+  return null;
+}
+
+/// Anzeigename der aktuell gewählten Sport-App (Einstellungen,
+/// Start-Beschreibung, Fehler-Toast).
+String sportAppLabel(BuildContext context) {
+  final id = sportAppId.value;
+  if (id == sportAppNoneId) return context.l10n!.sportAppNone;
+  if (id == sportAppCustomId) {
+    final custom = sportAppCustom.value.trim();
+    return custom.isEmpty ? context.l10n!.sportAppCustom : custom;
+  }
+  return sportAppById(id)?.name ?? sportAppOptions.first.name;
+}
+
+/// Sport-App speichern (Einstellungen). [custom] nur bei
+/// [sportAppCustomId] nötig, sonst bleibt die Eingabe erhalten.
+Future<void> saveSportApp(String id, {String? custom}) async {
+  sportAppId.value = id;
+  await addOrUpdateData<String>('settings', 'sportAppId', id);
+  if (custom != null) {
+    sportAppCustom.value = custom;
+    await addOrUpdateData<String>('settings', 'sportAppCustom', custom);
+  }
+}
+
+/// Auswahl-Dialog für die Sport-App. Gibt true zurück, wenn eine
+/// Auswahl gespeichert wurde (Preset, keine App oder eigene
+/// Eingabe), sonst false bei Abbruch.
+Future<bool> showSportAppPicker(BuildContext context) async {
+  final picked = await showDialog<String>(
+    context: context,
+    builder: (dialogContext) {
+      final colorScheme = Theme.of(dialogContext).colorScheme;
+      final isLight = Theme.of(dialogContext).brightness == Brightness.light;
+      final l10n = dialogContext.l10n!;
+      // Presets + keine App + eigene Eingabe als eine Liste.
+      final rows = <({String id, String label, IconData icon})>[
+        for (final option in sportAppOptions)
+          (
+            id: option.id,
+            label: option.name,
+            icon: FluentIcons.apps_list_24_filled,
+          ),
+        (
+          id: sportAppNoneId,
+          label: l10n.sportAppNone,
+          icon: FluentIcons.dismiss_circle_24_regular,
+        ),
+        (
+          id: sportAppCustomId,
+          label: l10n.sportAppCustom,
+          icon: FluentIcons.edit_24_filled,
+        ),
+      ];
+      return Dialog(
+        backgroundColor:
+            isLight ? colorScheme.surfaceContainerLow : ultraDarkElevated,
+        surfaceTintColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(
+            color: isLight ? colorScheme.outlineVariant : glassBorder,
+          ),
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 400,
+            maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.7,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+                child: Text(
+                  l10n.sportChooseApp,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: colorScheme.onSurface,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  itemCount: rows.length,
+                  separatorBuilder: (_, _) => Divider(
+                    height: 1,
+                    indent: 20,
+                    color: colorScheme.outlineVariant.withValues(alpha: 0.4),
+                  ),
+                  itemBuilder: (context, index) {
+                    final row = rows[index];
+                    final selected = row.id == sportAppId.value;
+                    final subtitle = row.id == sportAppCustomId &&
+                            sportAppCustom.value.trim().isNotEmpty
+                        ? sportAppCustom.value.trim()
+                        : null;
+                    return InkWell(
+                      onTap: () => Navigator.pop(dialogContext, row.id),
+                      splashColor: accentGreen.withValues(alpha: 0.12),
+                      highlightColor: accentGreen.withValues(alpha: 0.06),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 12,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(row.icon, color: accentGreen, size: 22),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    row.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: colorScheme.onSurface,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                  if (subtitle != null)
+                                    Text(
+                                      subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: colorScheme.onSurfaceVariant,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            if (selected)
+                              const Icon(
+                                FluentIcons.checkmark_circle_24_filled,
+                                color: accentGreen,
+                                size: 22,
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+  if (picked == null || !context.mounted) return false;
+  if (picked == sportAppCustomId) {
+    final custom = await _showSportAppCustomDialog(context);
+    if (custom == null) return false;
+    await saveSportApp(sportAppCustomId, custom: custom);
+    return true;
+  }
+  await saveSportApp(picked);
+  return true;
+}
+
+/// Paketname wie com.strava (mindestens ein Punkt, keine
+/// Leerzeichen/Sonderzeichen ausser Punkt und Unterstrich).
+final _packageNamePattern = RegExp(
+  r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$',
+);
+
+/// Eigene Eingabe prüfen: Deep-Link-URL (mit :// und Scheme)
+/// oder Android-Paketname. Gibt die bereinigte Eingabe zurück
+/// oder null, wenn ungültig.
+String? validateSportAppCustom(String input) {
+  final value = input.trim();
+  if (value.isEmpty) return null;
+  if (value.contains('://')) {
+    final uri = Uri.tryParse(value);
+    if (uri == null || uri.scheme.isEmpty) return null;
+    return value;
+  }
+  return _packageNamePattern.hasMatch(value) ? value : null;
+}
+
+/// Dialog für die eigene App-Eingabe (Deep-Link-URL oder
+/// Paketname). Gibt die gültige Eingabe zurück oder null.
+Future<String?> _showSportAppCustomDialog(BuildContext context) async {
+  final controller = TextEditingController(text: sportAppCustom.value);
   try {
-    // Rueckgabewert pruefen: false heisst App nicht geoeffnet (C9).
-    return await launchURL(Uri.parse('strava://'));
+    return await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        final colorScheme = Theme.of(dialogContext).colorScheme;
+        final isLight = Theme.of(dialogContext).brightness == Brightness.light;
+        final l10n = dialogContext.l10n!;
+        var showError = false;
+        return StatefulBuilder(
+          builder: (context, setState) {
+            void submit() {
+              final value = validateSportAppCustom(controller.text);
+              if (value == null) {
+                setState(() => showError = true);
+                return;
+              }
+              Navigator.pop(dialogContext, value);
+            }
+
+            return Dialog(
+              backgroundColor:
+                  isLight ? colorScheme.surfaceContainerLow : ultraDarkElevated,
+              surfaceTintColor: Colors.transparent,
+              insetPadding:
+                  const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(24),
+                side: BorderSide(
+                  color: isLight ? colorScheme.outlineVariant : glassBorder,
+                ),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: SingleChildScrollView(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+                    child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l10n.sportAppCustom,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colorScheme.onSurface,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: controller,
+                        autofocus: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        keyboardType: TextInputType.url,
+                        textInputAction: TextInputAction.done,
+                        onSubmitted: (_) => submit(),
+                        onChanged: (_) {
+                          if (showError) setState(() => showError = false);
+                        },
+                        style: TextStyle(color: colorScheme.onSurface),
+                        decoration: InputDecoration(
+                          labelText: l10n.sportAppCustomHint,
+                          helperText: showError
+                              ? null
+                              : l10n.sportAppCustomDescription,
+                          helperMaxLines: 2,
+                          errorText:
+                              showError ? l10n.sportAppCustomInvalid : null,
+                          errorMaxLines: 3,
+                          prefixIcon: const Icon(
+                            FluentIcons.link_20_regular,
+                            color: accentGreen,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(color: glassBorder),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(color: glassBorder),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: const BorderSide(
+                              color: accentGreen,
+                              width: 2,
+                            ),
+                          ),
+                          filled: true,
+                          fillColor: isLight
+                              ? colorScheme.surfaceContainerHighest
+                              : glassWhite,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dialogContext),
+                            child: Text(l10n.cancel),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: submit,
+                            child: Text(l10n.confirm),
+                          ),
+                        ],
+                      ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  } finally {
+    // Erst nach der Schliess-Animation disposen, sonst nutzt
+    // das noch sichtbare TextField einen disposed Controller.
+    Future<void>.delayed(
+      const Duration(milliseconds: 500),
+      controller.dispose,
+    );
+  }
+}
+
+/// Nativer Android-Channel (MainActivity): App per Paketname
+/// starten, ohne neue Dependency.
+const _sportAppChannel = MethodChannel('spotifree/sport_app');
+
+/// App per Android-Paketname öffnen. false, wenn nicht
+/// installiert, keine Launcher-Activity oder kein Android.
+Future<bool> _openPackage(String packageName) async {
+  try {
+    return await _sportAppChannel.invokeMethod<bool>(
+          'openPackage',
+          {'package': packageName},
+        ) ??
+        false;
+  } catch (_) {
+    // MissingPluginException (kein Android) / PlatformException.
+    return false;
+  }
+}
+
+/// Deep Link direkt versuchen, ohne canLaunchUrl-Vorprüfung:
+/// canLaunchUrl scheitert auf Android 11+ für Schemes ohne
+/// <queries>-Eintrag (eigene Eingabe), launchUrl selbst nicht.
+/// false heisst: nicht geöffnet (C9).
+Future<bool> _tryDeepLink(String url) async {
+  try {
+    return await launchUrl(
+      Uri.parse(url),
+      mode: LaunchMode.externalApplication,
+    );
   } catch (_) {
     return false;
   }
 }
 
+/// Gewählte Sport-App öffnen. true auch bei «keine App»
+/// (nichts zu öffnen, kein Fehler-Toast). Musik läuft in
+/// jedem Fall weiter.
+Future<bool> _openSportApp() async {
+  final id = sportAppId.value;
+  if (id == sportAppNoneId) return true;
+  if (id == sportAppCustomId) {
+    final custom = sportAppCustom.value.trim();
+    if (custom.isEmpty) return false;
+    return custom.contains('://')
+        ? _tryDeepLink(custom)
+        : _openPackage(custom);
+  }
+  final option = sportAppById(id) ?? sportAppOptions.first;
+  // Android: Paket-Start zuerst (verlässlich, unabhängig vom
+  // Deep-Link-Scheme), Deep Links als Fallback/Restplattformen.
+  final packageName = option.packageName;
+  if (packageName != null && await _openPackage(packageName)) {
+    return true;
+  }
+  for (final deepLink in option.deepLinks) {
+    if (await _tryDeepLink(deepLink)) return true;
+  }
+  return false;
+}
+
 bool _sportModeStarting = false;
 
-/// Sport-Modus starten: Playlist spielen, dann Strava öffnen.
-/// Musik läuft auch weiter, wenn Strava fehlt.
+/// Sport-Modus starten: Playlist spielen, dann die gewählte
+/// App öffnen. Musik läuft auch weiter, wenn die App fehlt.
 Future<void> startSportMode(BuildContext context) async {
   if (_sportModeStarting) return;
   _sportModeStarting = true;
@@ -267,10 +752,10 @@ Future<void> _playSportSongs(
     );
     return;
   }
-  // Musik zuerst wirklich starten, Strava erst danach öffnen:
-  // Die Wiedergabe läuft im Hintergrund weiter, auch wenn Strava
-  // fehlt. Startet die Musik nicht, wird Strava nicht geöffnet
-  // und der Fehler gezeigt (C10).
+  // Musik zuerst wirklich starten, App erst danach öffnen:
+  // Die Wiedergabe läuft im Hintergrund weiter, auch wenn die
+  // App fehlt. Startet die Musik nicht, wird die App nicht
+  // geöffnet und der Fehler gezeigt (C10).
   await audioHandler.playPlaylistSong(
     playlist: {
       'title': sportPlaylistTitle(playlistId) ?? context.l10n!.sportMode,
@@ -292,12 +777,12 @@ Future<void> _playSportSongs(
     );
     return;
   }
-  final stravaOpened = await _openStrava();
+  final appOpened = await _openSportApp();
   if (!context.mounted) return;
-  if (!stravaOpened) {
+  if (!appOpened) {
     showToast(
       context,
-      context.l10n!.sportStravaNotFound,
+      context.l10n!.sportAppNotFound(sportAppLabel(context)),
       icon: FluentIcons.info_20_regular,
     );
   }

@@ -195,6 +195,8 @@ class GlassEmptyStateVariants {
                 style: AppButtons.text(foregroundColor: ultraDark),
                 child: Text(
                   actionLabel ?? context.l10n!.addMusic,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
@@ -225,6 +227,8 @@ class GlassEmptyStateVariants {
                 style: AppButtons.text(),
                 child: Text(
                   context.l10n!.clearSearch,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w500),
                 ),
               ),
@@ -302,33 +306,6 @@ class GlassEmptyStateVariants {
                       ),
                     ),
                   ],
-                ),
-              ),
-            )
-          : null,
-    );
-  }
-
-  /// No liked songs.
-  static Widget noLikedSongs({
-    required BuildContext context,
-    VoidCallback? onExplore,
-  }) {
-    return GlassEmptyState(
-      icon: FluentIcons.heart_24_regular,
-      title: context.l10n!.noLikedSongs,
-      subtitle: context.l10n!.likeSongsToSeeThemHere,
-      action: onExplore != null
-          ? LiquidGlassAccentCard(
-              radius: 12,
-              filled: true,
-              padding: EdgeInsets.zero, // button padding is the pill (AppButtons)
-              child: TextButton(
-                onPressed: onExplore,
-                style: AppButtons.text(foregroundColor: ultraDark),
-                child: Text(
-                  context.l10n!.explore,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
             )

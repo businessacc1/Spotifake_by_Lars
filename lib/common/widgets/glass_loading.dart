@@ -65,7 +65,8 @@ class GlassLoadingIndicator extends StatelessWidget {
   }
 }
 
-/// A glassmorphism loading overlay for full-screen loading.
+/// A loading overlay for full-screen loading. The card is a
+/// pop-up surface: fully opaque solid color, never transparent.
 class GlassLoadingOverlay extends StatelessWidget {
   const GlassLoadingOverlay({
     super.key,
@@ -73,7 +74,7 @@ class GlassLoadingOverlay extends StatelessWidget {
     this.showMessage = true,
     this.indicatorSize = 48,
     this.indicatorStrokeWidth = 4,
-    this.opacity = 0.09,
+    this.opacity = 1.0,
     this.radius = 24,
     this.barrierColor = Colors.black54,
   });
@@ -96,7 +97,7 @@ class GlassLoadingOverlay extends StatelessWidget {
         Center(
           child: LiquidGlassContainer(
             radius: radius,
-            opacity: opacity,
+            opacity: opacity < 1.0 ? 1.0 : opacity,
             padding: const EdgeInsets.all(32),
             child: Column(
               mainAxisSize: MainAxisSize.min,

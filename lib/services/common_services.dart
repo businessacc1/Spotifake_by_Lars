@@ -36,6 +36,7 @@ import 'package:musify/services/lyrics_manager.dart';
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/proxy_manager.dart';
 import 'package:musify/services/settings_manager.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/utilities/app_utils.dart';
 import 'package:musify/utilities/formatter.dart';
 import 'package:musify/utilities/map_utils.dart';
@@ -57,6 +58,43 @@ ValueNotifier<List> userRecentlyPlayed = ValueNotifier<List>(
 ValueNotifier<List> userOfflineSongs = ValueNotifier<List>(
   Hive.box('userNoBackup').get('offlineSongs', defaultValue: []),
 );
+
+/// Ytids of songs currently being downloaded via [makeSongOffline],
+/// whichever path started it (song menu, player, playlist download).
+/// UI listens to this to show a spinner instead of the download icon;
+/// a song counts as downloaded only once it lands in [userOfflineSongs].
+final ValueNotifier<Set<String>> downloadingSongIds =
+    ValueNotifier<Set<String>>(const {});
+
+// Refcount per ytid: the same song can be requested twice at once
+// (e.g. playlist download + manual tap) and must stay "downloading"
+// until the last request finishes.
+final _downloadingSongRefCounts = <String, int>{};
+
+bool isSongDownloading(Object? songId) {
+  final id = songId?.toString();
+  return id != null && downloadingSongIds.value.contains(id);
+}
+
+void _trackSongDownloadStart(String ytid) {
+  _downloadingSongRefCounts[ytid] =
+      (_downloadingSongRefCounts[ytid] ?? 0) + 1;
+  if (!downloadingSongIds.value.contains(ytid)) {
+    downloadingSongIds.value = {...downloadingSongIds.value, ytid};
+  }
+}
+
+void _trackSongDownloadEnd(String ytid) {
+  final remaining = (_downloadingSongRefCounts[ytid] ?? 1) - 1;
+  if (remaining > 0) {
+    _downloadingSongRefCounts[ytid] = remaining;
+    return;
+  }
+  _downloadingSongRefCounts.remove(ytid);
+  if (downloadingSongIds.value.contains(ytid)) {
+    downloadingSongIds.value = {...downloadingSongIds.value}..remove(ytid);
+  }
+}
 
 Set<String> _createSongIdCache(ValueNotifier<List> source) {
   final cache = _songIds(source.value);
@@ -90,10 +128,13 @@ void reloadSongLibraryStateFromStorage() {
   userRecentlyPlayed.value = List.from(
     userBox.get('recentlyPlayedSongs', defaultValue: []),
   );
+  reloadSongNameOverridesFromStorage();
 }
 
 // Timeouts and durations used across manifest fetching and cache validation.
-const Duration _manifestTimeout = Duration(seconds: 30);
+// Pro Client; Gesamt-Deadline in getManifestWithFallback. 30 s pro
+// Client x 4 Clients + Proxy liess Transitions minutenlang haengen.
+const Duration _manifestTimeout = Duration(seconds: 12);
 const Duration _cacheValidationDuration = Duration(hours: 1);
 const Duration _urlValidationTimeout = Duration(seconds: 3);
 const Duration _urlExpiryMargin = Duration(minutes: 1);
@@ -161,7 +202,12 @@ Future<String?> _getCachedSongUrl(
   }
 
   restoreStreamClient(songId, cacheBox.get('${cacheKey}_client')?.toString());
-  if (await _validateCachedUrl(songId, cachedUrl)) {
+  final validation = await _validateCachedUrl(songId, cachedUrl);
+  if (validation != false) {
+    // true = gueltig, null = Netzfehler bei der Pruefung: Cache
+    // behalten statt ihn bei WLAN-Ausfall zu loeschen und danach
+    // auch noch am Manifest-Fetch zu scheitern. Ist die URL wirklich
+    // tot, greift der Fresh-URL-Retry beim Abspielen.
     return cachedUrl;
   }
 
@@ -183,14 +229,16 @@ bool _isUrlExpired(String url) {
 }
 
 /// Checks if a cached URL still responds successfully.
-Future<bool> _validateCachedUrl(String songId, String cachedUrl) async {
+/// Returns null when the check itself failed (no network), so the
+/// caller can keep the cached URL instead of discarding it.
+Future<bool?> _validateCachedUrl(String songId, String cachedUrl) async {
   try {
     final response = await http
         .head(Uri.parse(cachedUrl), headers: streamPlaybackHeaders(songId))
         .timeout(_urlValidationTimeout);
     return response.statusCode >= 200 && response.statusCode < 300;
   } catch (_) {
-    return false;
+    return null;
   }
 }
 
@@ -432,14 +480,18 @@ Future<void> updateSongLikeStatus(
 }
 
 Future<Map?> _resolveSongForLikedStatus(String songId, Map? songData) async {
+  final Map? resolved;
   if (songData?['ytid']?.toString() == songId) {
-    return Map<String, dynamic>.from(songData!);
+    resolved = Map<String, dynamic>.from(songData!);
+  } else {
+    final cachedSong = findSongByYtid(userLikedSongsList.value, songId);
+    resolved = cachedSong != null
+        ? Map<String, dynamic>.from(cachedSong)
+        : await getSongDetails(userLikedSongsList.value.length, songId);
   }
-
-  final cachedSong = findSongByYtid(userLikedSongsList.value, songId);
-  if (cachedSong != null) return Map<String, dynamic>.from(cachedSong);
-
-  return getSongDetails(userLikedSongsList.value.length, songId);
+  // A renamed song keeps its chosen name in the stored liked copy.
+  if (resolved != null) applySongNameOverride(resolved);
+  return resolved;
 }
 
 List _deduplicateLikedSongs(Iterable<dynamic> likedSongs) {
@@ -513,6 +565,177 @@ Future<void> renameSongInLikedSongs(
       stackTrace: stackTrace,
     );
     rethrow;
+  }
+}
+
+/// Renames a song everywhere, not only in one list.
+///
+/// Stores the chosen name (with the original, for restoring) as a
+/// song-name override so every surface shows it, and propagates it into
+/// the persisted song lists (liked, recently played, offline/downloads,
+/// custom playlists incl. folders, local files) so their stored copies,
+/// filtering and sorting match the displayed name.
+Future<void> renameSongEverywhere({
+  required String ytid,
+  required String newTitle,
+  required String newArtist,
+  required String currentTitle,
+  required String currentArtist,
+}) async {
+  await setSongNameOverride(
+    ytid: ytid,
+    title: newTitle,
+    artist: newArtist,
+    currentTitle: currentTitle,
+    currentArtist: currentArtist,
+  );
+  await _propagateSongName(ytid, newTitle, newArtist);
+}
+
+/// Restores the original name of a renamed song everywhere.
+/// Returns false if the song has no stored original (never renamed
+/// through the override, e.g. renamed by an older app version inside
+/// liked songs/a playlist only - that original is lost).
+Future<bool> restoreSongNameEverywhere(String ytid) async {
+  final override = songNameOverrideFor(ytid);
+  if (override == null) return false;
+  final originalTitle = override['originalTitle'] ?? '';
+  final originalArtist = override['originalArtist'] ?? '';
+  if (originalTitle.isEmpty) return false;
+  // Propagate first, drop the override last: until then surfaces keep
+  // showing the chosen name instead of flickering to a stale stored copy.
+  await _propagateSongName(ytid, originalTitle, originalArtist);
+  await removeSongNameOverride(ytid);
+  return true;
+}
+
+Future<void> _propagateSongName(
+  String ytid,
+  String title,
+  String artist,
+) async {
+  _renameInSongList(
+    userLikedSongsList,
+    'user',
+    'likedSongs',
+    ytid,
+    title,
+    artist,
+  );
+  _renameInSongList(
+    userRecentlyPlayed,
+    'user',
+    'recentlyPlayedSongs',
+    ytid,
+    title,
+    artist,
+  );
+  _renameInSongList(
+    userOfflineSongs,
+    'userNoBackup',
+    'offlineSongs',
+    ytid,
+    title,
+    artist,
+  );
+  _renameInCustomPlaylists(ytid, title, artist);
+  await renameLocalFileEntry(ytid, title, artist);
+}
+
+void _renameInSongList(
+  ValueNotifier<List> notifier,
+  String box,
+  String key,
+  String ytid,
+  String title,
+  String artist,
+) {
+  var changed = false;
+  final updated = [
+    for (final song in notifier.value)
+      if (song is Map && song['ytid']?.toString() == ytid)
+        () {
+          changed = true;
+          return Map<String, dynamic>.from(song)
+            ..['title'] = title
+            ..['artist'] = artist;
+        }()
+      else
+        song,
+  ];
+  if (!changed) return;
+  notifier.value = updated;
+  unawaited(addOrUpdateData<List>(box, key, updated));
+}
+
+void _renameInCustomPlaylists(String ytid, String title, String artist) {
+  Map? renameInPlaylist(Map playlist) {
+    final list = playlist['list'];
+    if (list is! List) return null;
+    var changed = false;
+    final updatedSongs = [
+      for (final song in list)
+        if (song is Map && song['ytid']?.toString() == ytid)
+          () {
+            changed = true;
+            return Map<String, dynamic>.from(song)
+              ..['title'] = title
+              ..['artist'] = artist;
+          }()
+        else
+          song,
+    ];
+    if (!changed) return null;
+    return Map<String, dynamic>.from(playlist)..['list'] = updatedSongs;
+  }
+
+  var playlistsChanged = false;
+  final updatedPlaylists = <Map>[
+    for (final playlist in userCustomPlaylists.value)
+      renameInPlaylist(playlist) ?? playlist,
+  ];
+  for (var i = 0; i < updatedPlaylists.length; i++) {
+    if (!identical(updatedPlaylists[i], userCustomPlaylists.value[i])) {
+      playlistsChanged = true;
+    }
+  }
+  if (playlistsChanged) {
+    userCustomPlaylists.value = updatedPlaylists;
+    unawaited(
+      addOrUpdateData<List>('user', 'customPlaylists', updatedPlaylists),
+    );
+  }
+
+  var foldersChanged = false;
+  final updatedFolders = <Map>[
+    for (final folder in userPlaylistFolders.value)
+      if (folder['playlists'] is List)
+        () {
+          final folderPlaylists = folder['playlists'] as List;
+          final updated = <dynamic>[
+            for (final playlist in folderPlaylists)
+              if (playlist is Map)
+                renameInPlaylist(playlist) ?? playlist
+              else
+                playlist,
+          ];
+          var changed = false;
+          for (var i = 0; i < updated.length; i++) {
+            if (!identical(updated[i], folderPlaylists[i])) changed = true;
+          }
+          if (!changed) return folder;
+          foldersChanged = true;
+          return Map<String, dynamic>.from(folder)
+            ..['playlists'] = updated;
+        }()
+      else
+        folder,
+  ];
+  if (foldersChanged) {
+    userPlaylistFolders.value = updatedFolders;
+    unawaited(
+      addOrUpdateData<List>('user', 'playlistFolders', updatedFolders),
+    );
   }
 }
 
@@ -823,7 +1046,8 @@ Future<String?> fetchSongStreamUrl(String songId, bool isLive) async {
     }
     if (isLive) {
       final streamInfo = await ytClient.videos.streamsClient
-          .getHttpLiveStreamUrl(VideoId(songId));
+          .getHttpLiveStreamUrl(VideoId(songId))
+          .timeout(const Duration(seconds: 15));
       return streamInfo;
     }
 
@@ -937,6 +1161,17 @@ Future<Lyrics?> getSongLyricsResult(
 }
 
 Future<bool> makeSongOffline(dynamic song) async {
+  final ytid = song is Map ? song['ytid']?.toString() : null;
+  if (ytid == null || ytid.isEmpty) return _makeSongOffline(song);
+  _trackSongDownloadStart(ytid);
+  try {
+    return await _makeSongOffline(song);
+  } finally {
+    _trackSongDownloadEnd(ytid);
+  }
+}
+
+Future<bool> _makeSongOffline(dynamic song) async {
   try {
     final String? ytid = song['ytid'];
 
@@ -954,6 +1189,8 @@ Future<bool> makeSongOffline(dynamic song) async {
     }
 
     final offlineSong = Map<String, dynamic>.from(song as Map);
+    // Downloads of a renamed song carry the chosen name.
+    applySongNameOverride(offlineSong);
 
     final audioPath = FilePaths.getAudioPath(ytid);
     final audioFile = File(audioPath);
