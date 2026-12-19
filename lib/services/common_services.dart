@@ -28,9 +28,10 @@ import 'package:flutter/widgets.dart';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:http/http.dart' as http;
 import 'package:musify/constants/clients.dart';
-import 'package:musify/main.dart' show logger;
+import 'package:musify/main.dart' show audioHandler, logger;
 import 'package:musify/services/data_manager.dart';
 import 'package:musify/services/io_service.dart';
+import 'package:musify/services/listening_stats_service.dart';
 import 'package:musify/services/local_files_service.dart';
 import 'package:musify/services/lyrics_manager.dart';
 import 'package:musify/services/playlists_manager.dart';
@@ -582,6 +583,10 @@ Future<void> renameSongEverywhere({
   required String currentTitle,
   required String currentArtist,
 }) async {
+  // Resolve the true original before the override changes: renaming
+  // twice passes the displayed (chosen) name as current name.
+  final originalTitle = originalSongTitle(ytid, currentTitle);
+  final originalArtist = originalSongArtist(ytid, currentArtist);
   await setSongNameOverride(
     ytid: ytid,
     title: newTitle,
@@ -589,7 +594,16 @@ Future<void> renameSongEverywhere({
     currentTitle: currentTitle,
     currentArtist: currentArtist,
   );
-  await _propagateSongName(ytid, newTitle, newArtist);
+  // Effective displayed name: an empty new artist keeps the original
+  // artist, and renaming back to the original drops the override.
+  // Propagating the raw input would wipe the artist from every list.
+  await _propagateSongName(
+    ytid,
+    displaySongTitle(ytid, originalTitle),
+    displaySongArtist(ytid, originalArtist),
+    originalTitle: originalTitle,
+    originalArtist: originalArtist,
+  );
 }
 
 /// Restores the original name of a renamed song everywhere.
@@ -604,7 +618,16 @@ Future<bool> restoreSongNameEverywhere(String ytid) async {
   if (originalTitle.isEmpty) return false;
   // Propagate first, drop the override last: until then surfaces keep
   // showing the chosen name instead of flickering to a stale stored copy.
-  await _propagateSongName(ytid, originalTitle, originalArtist);
+  // Queue/player MediaItems carry the chosen name as a plain string, so
+  // they must be rewritten here too - dropping the override alone
+  // would leave the renamed title in queue, player and notification.
+  await _propagateSongName(
+    ytid,
+    originalTitle,
+    originalArtist,
+    originalTitle: originalTitle,
+    originalArtist: originalArtist,
+  );
   await removeSongNameOverride(ytid);
   return true;
 }
@@ -612,8 +635,28 @@ Future<bool> restoreSongNameEverywhere(String ytid) async {
 Future<void> _propagateSongName(
   String ytid,
   String title,
-  String artist,
-) async {
+  String artist, {
+  required String originalTitle,
+  required String originalArtist,
+}) async {
+  _propagateSongNameToQueueAndPlayer(ytid, title, artist);
+  // Stats always store the original name (display applies the
+  // override); fix entries recorded under the chosen name.
+  unawaited(
+    listeningStatsService
+        .normalizeStoredSongName(
+          ytid,
+          originalTitle: originalTitle,
+          originalArtist: originalArtist,
+        )
+        .catchError((Object e, StackTrace st) {
+          logger.log(
+            'Error normalizing stats song name',
+            error: e,
+            stackTrace: st,
+          );
+        }),
+  );
   _renameInSongList(
     userLikedSongsList,
     'user',
@@ -640,6 +683,134 @@ Future<void> _propagateSongName(
   );
   _renameInCustomPlaylists(ytid, title, artist);
   await renameLocalFileEntry(ytid, title, artist);
+}
+
+/// Rewrites the name in the live queue and the current player item.
+///
+/// Queue song maps and MediaItems (player, mini player, notification,
+/// widget) hold plain title/artist strings; the override display layer
+/// alone cannot fix them once it is removed (restore) or before the
+/// next track starts (rename).
+void _propagateSongNameToQueueAndPlayer(
+  String ytid,
+  String title,
+  String artist,
+) {
+  try {
+    var changed = false;
+    for (final song in audioHandler.queueSongs) {
+      if (song['ytid']?.toString() == ytid) {
+        song['title'] = title;
+        song['artist'] = artist;
+        changed = true;
+      }
+    }
+
+    final queueItems = audioHandler.queue.value;
+    if (queueItems.any((item) => item.extras?['ytid']?.toString() == ytid)) {
+      audioHandler.queue.add([
+        for (final item in queueItems)
+          if (item.extras?['ytid']?.toString() == ytid)
+            item.copyWith(title: title, artist: artist)
+          else
+            item,
+      ]);
+      changed = true;
+    }
+
+    final current = audioHandler.mediaItem.value;
+    if (current != null && current.extras?['ytid']?.toString() == ytid) {
+      audioHandler.mediaItem.add(
+        current.copyWith(title: title, artist: artist),
+      );
+      changed = true;
+    }
+
+    if (changed) audioHandler.persistPlaybackState();
+  } catch (e, stackTrace) {
+    // Audio handler not initialized yet (e.g. in tests): the persisted
+    // lists and the override are already updated, the queue is built
+    // from them on the next start.
+    logger.log(
+      'Error propagating song name to queue/player',
+      error: e,
+      stackTrace: stackTrace,
+    );
+  }
+}
+
+/// Pushes restored backup state into the live player after a restore:
+/// queue/player names follow the restored overrides/library (a song
+/// renamed before the restore, or un-renamed by it, must not keep the
+/// stale name in queue, player and notification), and the restored
+/// equalizer values are applied to the live effect instead of only
+/// landing in the settings notifiers.
+Future<void> propagateRestoredStateToPlayer() async {
+  try {
+    final seen = <String>{};
+    for (final song in audioHandler.queueSongs) {
+      final ytid = song['ytid']?.toString() ?? '';
+      if (ytid.isEmpty || !seen.add(ytid)) continue;
+      final stored = _findStoredSong(ytid);
+      final fallbackTitle =
+          stored?['title']?.toString() ?? song['title']?.toString() ?? '';
+      final fallbackArtist =
+          stored?['artist']?.toString() ?? song['artist']?.toString() ?? '';
+      _propagateSongNameToQueueAndPlayer(
+        ytid,
+        displaySongTitle(ytid, fallbackTitle),
+        displaySongArtist(ytid, fallbackArtist),
+      );
+    }
+
+    // Live EQ: the setters mark the effect dirty and push the values
+    // onto it; reloadSettingsFromStorage alone only updates notifiers.
+    await audioHandler.setEqualizerBandGains(
+      List<double>.of(equalizerBandGains.value),
+    );
+    await audioHandler.setEqualizerEnabled(equalizerEnabled.value);
+
+    if (wrappedEnabled.value) {
+      audioHandler.startListeningStatsSessionIfNeeded();
+    }
+  } catch (e, stackTrace) {
+    logger.log(
+      'Error propagating restored state to player',
+      error: e,
+      stackTrace: stackTrace,
+    );
+  }
+}
+
+Map? _findStoredSong(String ytid) {
+  for (final list in [
+    userLikedSongsList.value,
+    userRecentlyPlayed.value,
+    userOfflineSongs.value,
+  ]) {
+    final song = findSongByYtid(list, ytid);
+    if (song != null) return song;
+  }
+  for (final playlist in userCustomPlaylists.value) {
+    final list = playlist['list'];
+    if (list is List) {
+      final song = findSongByYtid(list, ytid);
+      if (song != null) return song;
+    }
+  }
+  for (final folder in userPlaylistFolders.value) {
+    final playlists = folder['playlists'];
+    if (playlists is! List) continue;
+    for (final playlist in playlists) {
+      if (playlist is! Map) continue;
+      final list = playlist['list'];
+      if (list is List) {
+        final song = findSongByYtid(list, ytid);
+        if (song != null) return song;
+      }
+    }
+  }
+  return null;
 }
 
 void _renameInSongList(
@@ -1125,14 +1296,21 @@ String formatPlainLyrics(Lyrics result) {
 }
 
 /// Fetches lyrics for a song, keeping timestamps when the provider has them.
+///
+/// Providers only know the original name: for a renamed song ([ytid]
+/// given) the lookup and its cache key use the original title/artist,
+/// never the user-chosen name the player displays.
 Future<Lyrics?> getSongLyricsResult(
   String? artist,
   String title, {
   Duration? duration,
   String? album,
+  String? ytid,
 }) async {
   if (artist == null) return null;
-  final key = '$artist - $title';
+  final lookupArtist = originalSongArtist(ytid, artist);
+  final lookupTitle = originalSongTitle(ytid, title);
+  final key = '$lookupArtist - $lookupTitle';
   if (lastFetchedLyrics == key) return _lastLyricsResult;
   if (_lyricsMissKey == key &&
       DateTime.now().difference(_lyricsMissAt) < const Duration(minutes: 5)) {
@@ -1142,7 +1320,12 @@ Future<Lyrics?> getSongLyricsResult(
   lyrics.value = null;
   _currentLyricsKey = key;
   final result = await LyricsManager().fetchLyricsResult(
-    TrackInfo(title: title, artist: artist, album: album, duration: duration),
+    TrackInfo(
+      title: lookupTitle,
+      artist: lookupArtist,
+      album: album,
+      duration: duration,
+    ),
   );
 
   // The user already moved on to another song: this answer is not for them.

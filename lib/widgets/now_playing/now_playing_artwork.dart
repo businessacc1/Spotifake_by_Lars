@@ -29,6 +29,7 @@ import 'package:musify/services/common_services.dart';
 import 'package:musify/services/local_files_service.dart';
 import 'package:musify/services/lyrics/lyrics_models.dart';
 import 'package:musify/services/settings_manager.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/utilities/async_loader.dart';
 import 'package:musify/widgets/flip_card.dart';
 import 'package:musify/widgets/now_playing/synced_lyrics_view.dart';
@@ -170,14 +171,21 @@ class _LyricsViewState extends State<_LyricsView> {
       _lyricsFuture = Future.value();
       return;
     }
-    final key = '${widget.metadata.artist} - ${widget.metadata.title}';
+    // Lyrics are looked up by the original name, so renaming the
+    // playing song neither refetches nor misses the cache: key and
+    // lookup both resolve through the override's original name.
+    final ytid = widget.metadata.extras?['ytid']?.toString();
+    final artist = originalSongArtist(ytid, widget.metadata.artist ?? '');
+    final title = originalSongTitle(ytid, widget.metadata.title);
+    final key = '$artist - $title';
     if (key == _resolvedKey) return;
     _resolvedKey = key;
     _lyricsFuture = getSongLyricsResult(
-      widget.metadata.artist,
-      widget.metadata.title,
+      artist,
+      title,
       duration: widget.metadata.duration,
       album: widget.metadata.album,
+      ytid: ytid,
     );
   }
 

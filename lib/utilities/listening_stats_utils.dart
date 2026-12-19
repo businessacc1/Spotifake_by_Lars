@@ -276,22 +276,31 @@ List<Map<String, dynamic>> annualListeningSongsFromMonths(
 Map<String, dynamic> annualListeningMonthsFromStats(
   Map<String, dynamic> source,
   DateTime now,
+) => listeningMonthsForYear(source, now, listeningStatsAnnualYear(now));
+
+/// Months of one calendar [year]. January needs this split: the annual
+/// recap still shows the finished previous year, while the statistics
+/// section must already count the new year's January listening instead
+/// of freezing on the previous year until February.
+Map<String, dynamic> listeningMonthsForYear(
+  Map<String, dynamic> source,
+  DateTime now,
+  int year,
 ) {
   final stats = normalizeListeningStats(source, now);
-  final recapYear = listeningStatsAnnualYear(now);
   final months = <String, dynamic>{};
 
   final history = _normalizeMap(stats['history']);
   for (final entry in history.entries) {
     final parsed = _parseMonthKey(entry.key);
-    if (parsed?.year != recapYear) continue;
+    if (parsed?.year != year) continue;
     final month = _normalizeMonth(entry.value);
     if (_hasMonthStats(month)) months[entry.key] = month;
   }
 
   final currentMonthKey = stats['currentMonthKey']?.toString() ?? '';
   final currentMonthDate = _parseMonthKey(currentMonthKey);
-  if (currentMonthDate?.year == recapYear) {
+  if (currentMonthDate?.year == year) {
     final currentMonth = _normalizeMonth(stats['currentMonth']);
     if (_hasMonthStats(currentMonth)) {
       months[currentMonthKey] = currentMonth;
@@ -575,18 +584,23 @@ Map<String, dynamic> _retainedHistory(
   return retained;
 }
 
-// A history month is kept on disk (and shown in the UI) only while it stays
-// relevant: earlier months of the current year, plus — during January — the
-// whole previous year so its annual recap is still available. Anything older is
-// dropped on the next normalize (e.g. in February the prior year is pruned),
-// which bounds stored history and the backup to ~13 months. Retention and
-// visibility deliberately share this one rule: a pruned month can't be shown.
+// A history month is kept on disk (and shown in the UI) for a rolling
+// window of the last 12 finished months. That covers every consumer:
+// in January the whole previous year is still there for its annual
+// recap, and in February the statistics spline (last 12 months incl.
+// the current one) does not collapse to January/February because the
+// previous year's months were pruned at the year change. Anything
+// older (or in the future) is dropped on the next normalize, which
+// bounds stored history and the backup to ~13 months. Retention and
+// visibility deliberately share this one rule: a pruned month can't
+// be shown.
 bool _shouldRetainHistoryMonth(String monthKey, DateTime now) {
   final parsed = _parseMonthKey(monthKey);
   if (parsed == null) return false;
 
-  if (parsed.year == now.year) return parsed.month < now.month;
-  return now.month == DateTime.january && parsed.year == now.year - 1;
+  final monthIndex = parsed.year * 12 + parsed.month;
+  final nowIndex = now.year * 12 + now.month;
+  return monthIndex < nowIndex && monthIndex >= nowIndex - 12;
 }
 
 bool _hasMonthStats(Map<String, dynamic> month) {

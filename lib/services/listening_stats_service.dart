@@ -27,6 +27,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:musify/main.dart' show logger;
 import 'package:musify/services/data_manager.dart';
 import 'package:musify/services/local_files_service.dart';
+import 'package:musify/services/song_name_overrides.dart';
 import 'package:musify/services/local_sync/sync_security.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/listening_stats_utils.dart';
@@ -100,7 +101,30 @@ class ListeningStatsService {
     return hasDisplayableAnnualListeningStats(_readStats(now), now);
   }
 
+  /// Recap year: in January still the finished previous year.
   int get year => listeningStatsAnnualYear(_now());
+
+  /// Calendar year for the statistics section, which counts the new
+  /// year from 1 January even while the recap shows the previous one.
+  int get currentYear => _now().year;
+
+  int totalSecondsForYear(int year) {
+    final now = _now();
+    final months = listeningMonthsForYear(_readStats(now), now, year);
+    return months.values.fold<int>(
+      0,
+      (total, month) => total + monthTotalSeconds(_asMap(month)),
+    );
+  }
+
+  List<Map<String, dynamic>> topSongsForYear(
+    int year, {
+    int limit = wrappedAnnualSongsLimit,
+  }) {
+    final now = _now();
+    final months = listeningMonthsForYear(_readStats(now), now, year);
+    return annualListeningSongsFromMonths(months, limit: limit);
+  }
 
   int get yearTotalSeconds {
     final now = _now();
@@ -195,9 +219,14 @@ class ListeningStatsService {
     if (!wrappedEnabled.value) return;
 
     final now = listenedAt ?? _now();
+    // Stats store the original name; surfaces apply the user-chosen
+    // name for display. Storing the chosen name would survive a
+    // restore of the original name and keep showing the wrong name.
+    final storedSong = cloneMap(song);
+    applyOriginalSongName(storedSong);
     _stats = applyListeningStatsDelta(
       _readStats(now),
-      song: song,
+      song: storedSong,
       listenedDuration: listenedDuration,
       listenedAt: now,
       incrementPlayCount: incrementPlayCount,
@@ -229,6 +258,7 @@ class ListeningStatsService {
     if (ytid == null || ytid.isEmpty || isLocalSongId(ytid)) return;
 
     _sessionSong = cloneMap(song);
+    applyOriginalSongName(_sessionSong!);
     _sessionSongId = ytid;
     _sessionDuration = duration ?? _durationFromSong(song);
     _sessionListened = Duration.zero;
@@ -388,6 +418,63 @@ class ListeningStatsService {
     }
 
     return null;
+  }
+
+  /// Rewrites a song's stored stats name to its original name in every
+  /// month (and the running session). Called on rename/restore so
+  /// entries recorded by older versions under the user-chosen name do
+  /// not keep showing it after the original name is restored; display
+  /// surfaces apply the override while it exists.
+  Future<void> normalizeStoredSongName(
+    String ytid, {
+    required String originalTitle,
+    required String originalArtist,
+  }) async {
+    if (ytid.isEmpty || originalTitle.isEmpty) return;
+
+    final sessionSong = _sessionSong;
+    if (sessionSong != null && sessionSong['ytid']?.toString() == ytid) {
+      sessionSong['title'] = originalTitle;
+      sessionSong['artist'] = originalArtist;
+    }
+
+    // Returns the patched month, or null if it needs no change.
+    Map<String, dynamic>? fixMonth(dynamic rawMonth) {
+      final month = _asMap(rawMonth);
+      final songs = _asMap(month?['songs']);
+      final entry = _asMap(songs?[ytid]);
+      if (month == null || songs == null || entry == null) return null;
+      if (entry['title']?.toString() == originalTitle &&
+          entry['artist']?.toString() == originalArtist) {
+        return null;
+      }
+      entry['title'] = originalTitle;
+      entry['artist'] = originalArtist;
+      songs[ytid] = entry;
+      month['songs'] = songs;
+      return month;
+    }
+
+    final stats = _readStats();
+    var changed = false;
+    final currentMonth = fixMonth(stats['currentMonth']);
+    if (currentMonth != null) {
+      stats['currentMonth'] = currentMonth;
+      changed = true;
+    }
+    final history = _asMap(stats['history']) ?? <String, dynamic>{};
+    for (final key in history.keys.toList()) {
+      final month = fixMonth(history[key]);
+      if (month != null) {
+        history[key] = month;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    stats['history'] = history;
+    _stats = stats;
+    _markDirty();
+    await flush();
   }
 
   void reload() {
