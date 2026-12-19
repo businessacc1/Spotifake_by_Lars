@@ -665,7 +665,6 @@ class _ScalingPlaylistCarouselState extends State<_ScalingPlaylistCarousel> {
           clipBehavior: Clip.none,
           // Eine Karte Vorlauf, damit deren Artwork beim
           // schnellen Swipen schon dekodiert ist.
-          cacheExtent: pitch,
           // Snap auf die Kartenmitte, an den Enden weiches
           // Bouncing statt hartem Anschlag.
           physics: const PageScrollPhysics(
