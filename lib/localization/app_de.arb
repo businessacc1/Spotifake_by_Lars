@@ -147,6 +147,7 @@
   "hours": "Stunden",
   "imagePicked": "Bild ausgewählt",
   "importPlaylist": "Playlist importieren",
+  "importYouTubePlaylist": "YouTube-Playlist importieren",
   "importSpotifyPlaylist": "Spotify-Playlist importieren",
   "importSpotifyPlaylistInstructions": "Exportieren Sie Ihre Spotify-Playlist als CSV unter chosic.com/spotify-playlist-exporter, wählen Sie anschließend die Datei aus oder fügen Sie den Inhalt unten ein. Spotifree sucht auf YouTube nach Ihren Songs.",
   "importSpotifyPlaylistTitle": "Spotify-Import",

@@ -152,6 +152,7 @@
   "hours": "Hours",
   "imagePicked": "Image selected",
   "importPlaylist": "Import playlist",
+  "importYouTubePlaylist": "Import YouTube playlist",
   "importSpotifyPlaylist": "Import Spotify playlist",
   "importSpotifyPlaylistInstructions": "Export your Spotify playlist as CSV at chosic.com/spotify-playlist-exporter/, then choose the file or paste its contents below. Spotifree will search YouTube for each song.",
   "importSpotifyPlaylistTitle": "Spotify import",

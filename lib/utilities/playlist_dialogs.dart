@@ -33,10 +33,7 @@ void showCreatePlaylistDialog(
   dynamic songToAdd,
   List<dynamic>? songsToAdd,
 }) {
-  var id = '';
   var customPlaylistName = '';
-  var isYouTubeMode = songToAdd == null && songsToAdd == null;
-  String? imageUrl;
   String? imageBase64;
 
   showDialog(
@@ -45,302 +42,45 @@ void showCreatePlaylistDialog(
       return StatefulBuilder(
         builder: (context, dialogSetState) {
           final colorScheme = Theme.of(context).colorScheme;
-
           Future<void> _pickImage() async {
             final result = await pickImage();
-            if (result != null) {
-              dialogSetState(() {
-                imageBase64 = result;
-                imageUrl = null;
-              });
-            }
+            if (result != null) dialogSetState(() => imageBase64 = result);
           }
-
-          Widget _imagePreview() {
-            return buildImagePreview(
-              imageBase64: imageBase64,
-              imageUrl: imageUrl,
-            );
-          }
-
+          InputDecoration deco(String label, IconData icon) => InputDecoration(
+            labelText: label,
+            prefixIcon: Icon(icon, color: accentGreen),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: glassBorder)),
+            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: glassBorder)),
+            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: accentGreen, width: 2)),
+            filled: true,
+            fillColor: colorScheme.surfaceContainerHigh,
+          );
           return GlassAlertDialog(
-            icon: LiquidGlassContainer(
-              radius: 28,
-              color: colorScheme.surfaceContainerHigh,
-              opacity: 1.0,
-              padding: const EdgeInsets.all(16),
-              child: Icon(
-                FluentIcons.add_24_filled,
-                color: accentGreen,
-                size: 32,
-              ),
-            ),
+            icon: LiquidGlassContainer(radius: 28, color: colorScheme.surfaceContainerHigh, opacity: 1.0, padding: const EdgeInsets.all(16), child: Icon(FluentIcons.add_24_filled, color: accentGreen, size: 32)),
             title: context.l10n!.addPlaylist,
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  if (songToAdd == null && songsToAdd == null)
-                    LiquidGlassContainer(
-                      radius: 16,
-                      color: colorScheme.surfaceContainerHigh,
-                      opacity: 1.0,
-                      padding: const EdgeInsets.all(4),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: GestureDetector(
-                              onTap: () {
-                                dialogSetState(() {
-                                  isYouTubeMode = true;
-                                  id = '';
-                                  customPlaylistName = '';
-                                  imageUrl = null;
-                                  imageBase64 = null;
-                                });
-                              },
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 200),
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 12,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: isYouTubeMode
-                                      ? accentGreen
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      FluentIcons.globe_20_filled,
-                                      size: 20,
-                                      color: isYouTubeMode
-                                          ? ultraDark
-                                          : colorScheme.onSurfaceVariant,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      'YouTube',
-                                      style: TextStyle(
-                                        color: isYouTubeMode
-                                            ? ultraDark
-                                            : colorScheme.onSurfaceVariant,
-                                        fontWeight: isYouTubeMode
-                                            ? FontWeight.w600
-                                            : FontWeight.w500,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: GestureDetector(
-                              onTap: () {
-                                dialogSetState(() {
-                                  isYouTubeMode = false;
-                                  id = '';
-                                  customPlaylistName = '';
-                                  imageUrl = null;
-                                  imageBase64 = null;
-                                });
-                              },
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 200),
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 12,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: !isYouTubeMode
-                                      ? accentGreen
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      FluentIcons.person_20_filled,
-                                      size: 20,
-                                      color: !isYouTubeMode
-                                          ? ultraDark
-                                          : colorScheme.onSurfaceVariant,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      context.l10n!.custom,
-                                      style: TextStyle(
-                                        color: !isYouTubeMode
-                                            ? ultraDark
-                                            : colorScheme.onSurfaceVariant,
-                                        fontWeight: !isYouTubeMode
-                                            ? FontWeight.w600
-                                            : FontWeight.w500,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  const SizedBox(height: 20),
-                  if (isYouTubeMode)
-                    TextField(
-                      decoration: InputDecoration(
-                        labelText: context.l10n!.youtubePlaylistLinkOrId,
-                        prefixIcon: Icon(
-                          FluentIcons.link_20_regular,
-                          color: accentGreen,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: glassBorder),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: glassBorder),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: accentGreen, width: 2),
-                        ),
-                        filled: true,
-                        fillColor: colorScheme.surfaceContainerHigh,
-                      ),
-                      onChanged: (value) {
-                        id = value;
-                      },
-                    )
-                  else ...[
-                    TextField(
-                      decoration: InputDecoration(
-                        labelText: context.l10n!.customPlaylistName,
-                        prefixIcon: Icon(
-                          FluentIcons.text_field_20_regular,
-                          color: accentGreen,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: glassBorder),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: glassBorder),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: accentGreen, width: 2),
-                        ),
-                        filled: true,
-                        fillColor: colorScheme.surfaceContainerHigh,
-                      ),
-                      autofocus: true,
-                      onChanged: (value) {
-                        customPlaylistName = value;
-                      },
-                    ),
-                    if (imageBase64 == null) ...[
-                      const SizedBox(height: 12),
-                      TextField(
-                        decoration: InputDecoration(
-                          labelText: context.l10n!.customPlaylistImgUrl,
-                          prefixIcon: Icon(
-                            FluentIcons.image_20_regular,
-                            color: accentGreen,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(color: glassBorder),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(color: glassBorder),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(color: accentGreen, width: 2),
-                          ),
-                          filled: true,
-                          fillColor: colorScheme.surfaceContainerHigh,
-                        ),
-                        onChanged: (value) {
-                          imageUrl = value;
-                          imageBase64 = null;
-                          dialogSetState(() {});
-                        },
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    if (imageUrl == null) ...[
-                      buildImagePickerRow(
-                        context,
-                        _pickImage,
-                        imageBase64 != null,
-                      ),
-                      _imagePreview(),
-                    ],
-                  ],
-                ],
-              ),
-            ),
+            content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+              TextField(decoration: deco(context.l10n!.customPlaylistName, FluentIcons.text_field_20_regular), autofocus: true, onChanged: (v) => customPlaylistName = v),
+              const SizedBox(height: 12),
+              buildImagePickerRow(context, _pickImage, imageBase64 != null),
+              buildImagePreview(imageBase64: imageBase64),
+            ])),
             actions: [
-              GlassDialogAction.outlined(
-                label: context.l10n!.cancel,
-                onPressed: () => Navigator.pop(context),
-              ),
-              GlassDialogAction.filled(
-                label: context.l10n!.add,
-                onPressed: () async {
-                  if (isYouTubeMode && id.isNotEmpty) {
-                    final result = await addUserPlaylist(id, context);
-                    if (context.mounted) GlassInfoSnackBar.show(context, message: result);
-                    if (!context.mounted) return;
-                    Navigator.pop(context);
-                  } else if (!isYouTubeMode && customPlaylistName.isNotEmpty) {
-                    final (result, newPlaylistId) = createCustomPlaylist(
-                      customPlaylistName.trim(),
-                      imageBase64 ?? imageUrl,
-                      context,
-                    );
-                    if (songToAdd != null) {
-                      if (context.mounted) {
-                        final addResult = addSongInCustomPlaylist(
-                          context,
-                          newPlaylistId,
-                          songToAdd,
-                        );
-                        GlassSuccessSnackBar.show(context, message: addResult);
-                      }
-                    } else if (songsToAdd != null && songsToAdd.isNotEmpty) {
-                      if (context.mounted) {
-                        final addResult = addSongsInCustomPlaylist(
-                          context,
-                          newPlaylistId,
-                          songsToAdd,
-                        );
-                        GlassSuccessSnackBar.show(context, message: addResult);
-                      }
-                    } else {
-                      if (context.mounted) GlassInfoSnackBar.show(context, message: result);
-                    }
-                    if (!context.mounted) return;
-                    Navigator.pop(context);
-                  } else {
-                    GlassErrorSnackBar.show(
-                      context,
-                      message: '${context.l10n!.provideIdOrNameError}.',
-                    );
-                  }
-                },
-                // icon removed
-                // duplicate label removed
-              ),
+              GlassDialogAction.outlined(label: context.l10n!.cancel, onPressed: () => Navigator.pop(context)),
+              GlassDialogAction.filled(label: context.l10n!.add, onPressed: () {
+                if (customPlaylistName.trim().isEmpty) {
+                  GlassErrorSnackBar.show(context, message: '${context.l10n!.provideIdOrNameError}.');
+                  return;
+                }
+                final (result, newPlaylistId) = createCustomPlaylist(customPlaylistName.trim(), imageBase64, context);
+                if (songToAdd != null) {
+                  GlassSuccessSnackBar.show(context, message: addSongInCustomPlaylist(context, newPlaylistId, songToAdd));
+                } else if (songsToAdd != null && songsToAdd.isNotEmpty) {
+                  GlassSuccessSnackBar.show(context, message: addSongsInCustomPlaylist(context, newPlaylistId, songsToAdd));
+                } else {
+                  GlassInfoSnackBar.show(context, message: result);
+                }
+                Navigator.pop(context);
+              }),
             ],
           );
         },

@@ -21,7 +21,6 @@
 
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:musify/common/widgets/glass_widgets.dart';
 import 'package:musify/extensions/l10n.dart';
 import 'package:musify/theme/liquid_glass.dart';
@@ -38,7 +37,7 @@ class EditPlaylistDialog extends StatefulWidget {
 
 class _EditPlaylistDialogState extends State<EditPlaylistDialog> {
   late TextEditingController _titleController;
-  late TextEditingController _imageUrlController;
+  String? _existingImage;
   String? _imageBase64;
 
   @override
@@ -48,29 +47,20 @@ class _EditPlaylistDialogState extends State<EditPlaylistDialog> {
       text: widget.playlistData['title'],
     );
     final image = widget.playlistData['image'] as String?;
-    if (image != null && image.startsWith('data:')) {
-      _imageBase64 = image;
-      _imageUrlController = TextEditingController(text: '');
-    } else {
-      _imageBase64 = null;
-      _imageUrlController = TextEditingController(text: image);
-    }
+    _existingImage = image;
+    _imageBase64 = (image != null && image.startsWith('data:')) ? image : null;
   }
 
   @override
   void dispose() {
     _titleController.dispose();
-    _imageUrlController.dispose();
     super.dispose();
   }
 
   Future<void> _pickImage() async {
     final result = await pickImage();
     if (result != null) {
-      setState(() {
-        _imageBase64 = result;
-        _imageUrlController.text = '';
-      });
+      setState(() => _imageBase64 = result);
     }
   }
 
@@ -81,9 +71,7 @@ class _EditPlaylistDialogState extends State<EditPlaylistDialog> {
     Widget _imagePreview() {
       return buildImagePreview(
         imageBase64: _imageBase64,
-        imageUrl: _imageUrlController.text.isEmpty
-            ? null
-            : _imageUrlController.text,
+        imageUrl: _imageBase64 == null ? _existingImage : null,
       );
     }
 
@@ -113,34 +101,9 @@ class _EditPlaylistDialogState extends State<EditPlaylistDialog> {
                 ),
               ),
             ),
-            if (_imageBase64 == null) ...[
-              const SizedBox(height: 12),
-              LiquidGlassContainer(
-                radius: 12,
-                // Deckende Eingabeflaeche im Pop-up, kein Glas/Alpha.
-                color: colorScheme.surfaceContainerHigh,
-                opacity: 1.0,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                child: TextField(
-                  controller: _imageUrlController,
-                  decoration: InputDecoration(
-                    labelText: context.l10n!.customPlaylistImgUrl,
-                    prefixIcon: Icon(
-                      FluentIcons.image_20_regular,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                    border: InputBorder.none,
-                    contentPadding: EdgeInsets.zero,
-                  ),
-                  onChanged: (_) => setState(() => _imageBase64 = null),
-                ),
-              ),
-            ],
             const SizedBox(height: 12),
-            if (_imageUrlController.text.isEmpty || _imageBase64 != null) ...[
-              buildImagePickerRow(context, _pickImage, _imageBase64 != null),
-              _imagePreview(),
-            ],
+            buildImagePickerRow(context, _pickImage, _imageBase64 != null),
+            _imagePreview(),
           ],
         ),
       ),
@@ -158,8 +121,8 @@ class _EditPlaylistDialogState extends State<EditPlaylistDialog> {
               'source': widget.playlistData['source'] ?? 'user-created',
               if (_imageBase64 != null)
                 'image': _imageBase64
-              else if (_imageUrlController.text.isNotEmpty)
-                'image': _imageUrlController.text,
+              else if (_existingImage != null)
+                'image': _existingImage,
               'list': widget.playlistData['list'],
               if (widget.playlistData['createdAt'] != null)
                 'createdAt': widget.playlistData['createdAt'],

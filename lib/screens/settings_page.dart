@@ -479,6 +479,37 @@ class SettingsPage extends StatelessWidget {
     );
   }
 
+
+  void _showYouTubeImportDialog(BuildContext context) {
+    final controller = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(dialogContext.l10n!.importYouTubePlaylist, maxLines: 1, overflow: TextOverflow.ellipsis),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(labelText: dialogContext.l10n!.youtubePlaylistLinkOrId),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(dialogContext.l10n!.cancel)),
+          FilledButton(
+            onPressed: () async {
+              final value = controller.text.trim();
+              if (value.isEmpty) return;
+              final result = await addUserPlaylist(value, dialogContext);
+              if (dialogContext.mounted) {
+                Navigator.pop(dialogContext);
+                showToast(context, result);
+              }
+            },
+            child: Text(dialogContext.l10n!.add),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildToolsSection(BuildContext context) {
     return Column(
       children: [
@@ -514,6 +545,12 @@ class SettingsPage extends StatelessWidget {
           FluentIcons.arrow_upload_24_regular,
           clean: true,
           onTap: () => context.push('/settings/import-spotify-playlist'),
+        ),
+        CustomBar(
+          context.l10n!.importYouTubePlaylist,
+          FluentIcons.arrow_upload_24_regular,
+          clean: true,
+          onTap: () => _showYouTubeImportDialog(context),
         ),
         CustomBar(
           context.l10n!.backupUserData,
