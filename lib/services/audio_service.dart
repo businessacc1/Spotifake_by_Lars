@@ -109,6 +109,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
   bool _queuePlayWhenReady = true;
   bool _completionEventPending = false;
   bool _completionHandlerLoadStarted = false;
+  int _completionSequence = 0;
+  int _handledCompletionSequence = 0;
   String? _lastError;
   void Function()? onLocalFileUnavailable;
   int _consecutiveErrors = 0;
@@ -141,13 +143,25 @@ class MusifyAudioHandler extends BaseAudioHandler {
   bool _pendingRecoverySeek = false;
   bool _interruptedWhilePlaying = false;
 
-  // Crossfade state: second player used to overlap the upcoming song.
-  // ignore: unused_field
+  // Crossfade state: a second, throwaway player overlaps the upcoming
+  // song, then playback is handed back to the main player (seeking to
+  // the overlap position). The main player is NEVER disposed: every
+  // stream, the EQ pipeline and the audio session are bound to it.
   AudioPlayer? _crossfadePlayer;
   Timer? _crossfadeTimer;
   bool _crossfadeActive = false;
-  // ignore: unused_field
+  bool _crossfadeHandingOver = false;
   int _crossfadeTargetIndex = -1;
+  int _crossfadeFromIndex = -1;
+  int _crossfadeGeneration = 0;
+  double _crossfadeBaseVolume = 1;
+  double _crossfadeProgress = 0;
+  // One attempt per song instance: a failed crossfade must not retry
+  // on every position tick and hammer stream resolution.
+  String? _crossfadeAttemptKey;
+  int _volumeGeneration = 0;
+  Duration? _pendingHandoverPosition;
+  String? _pendingHandoverYtid;
 
   // Wiedergabe-Wiederaufnahme (v5.2 Zusatz): Queue, Index, Position,
   // Shuffle und Spielzustand werden persistent gespeichert und beim
@@ -218,7 +232,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
   Stream<PositionData> get positionDataStream => _positionDataStream;
 
   Stream<double> get volumeStream => audioPlayer.volumeStream;
-  double get volume => audioPlayer.volume;
+  double get volume =>
+      _crossfadeActive ? _crossfadeBaseVolume : audioPlayer.volume;
 
   /// Current snapshot, for listeners that subscribe while paused and would
   /// otherwise see nothing until the next position event.
@@ -315,6 +330,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         .listen(
           (event) {
             _updatePlaybackState();
+            _maybeStartCrossfade();
           },
           onError: (error, stackTrace) {
             // Mid-Song-Streamfehler (z. B. WLAN aus/an): nicht nur
@@ -601,6 +617,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
             if (event.begin) {
               if (event.type != AudioInterruptionType.duck &&
                   _queueList.isNotEmpty) {
+                unawaited(_cancelCrossfade());
                 // Spielabsicht merken, damit nach der Unterbrechung
                 // fortgesetzt wird statt dauerhaft pausiert zu bleiben.
                 _interruptedWhilePlaying =
@@ -649,6 +666,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         // Kopfhoerer abgezogen: Player pausiert intern, gleich sichern.
         session.becomingNoisyEventStream.listen(
           (_) {
+            unawaited(_cancelCrossfade());
             if (_queueList.isNotEmpty) {
               // Kopfhoerer weg: bewusst NICHT automatisch fortsetzen.
               _interruptedWhilePlaying = false;
@@ -1332,17 +1350,35 @@ class MusifyAudioHandler extends BaseAudioHandler {
           );
         }
 
+        // A running crossfade owns this transition: its finish step
+        // advances exactly once. Handling completion here as well
+        // would skip a song (double advance).
+        if (_crossfadeActive || _crossfadeHandingOver) return;
+
         if (!sleepTimerExpired && !_completionEventPending) {
           _completionEventPending = true;
+          final sequence = ++_completionSequence;
+          final completedIndex = _currentQueueIndex;
+          final completedTransition = _songTransitionCounter;
 
           Future.microtask(() async {
             try {
-              if (!sleepTimerExpired && _completionEventPending) {
+              // Drop the event if a load already superseded it
+              // (user skip, crossfade handover, error retry): the
+              // index/transition no longer describe the song that
+              // completed, and advancing again would skip a song.
+              if (!sleepTimerExpired &&
+                  _completionEventPending &&
+                  sequence > _handledCompletionSequence &&
+                  completedIndex == _currentQueueIndex &&
+                  completedTransition == _songTransitionCounter &&
+                  !_crossfadeActive &&
+                  !_crossfadeHandingOver) {
+                _handledCompletionSequence = sequence;
                 await _handleSongCompletion();
               }
             } finally {
-              // Only reset if still marked as pending (another event didn't override)
-              if (_completionEventPending) {
+              if (sequence == _completionSequence) {
                 _completionEventPending = false;
                 _completionHandlerLoadStarted = false;
               }
@@ -1350,8 +1386,6 @@ class MusifyAudioHandler extends BaseAudioHandler {
           });
         }
       } else if (state == ProcessingState.ready) {
-        _completionEventPending = false;
-        _completionHandlerLoadStarted = false;
 
         // Clear the expired flag so future song completions are not
         // blocked after a sleep timer fired in a previous session.
@@ -1655,6 +1689,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
   }
 
   Future<void> _handleSongCompletion() async {
+    // Paused exactly at the end (pause raced the completion event):
+    // do not auto-advance or auto-repeat against the user's intent.
+    if (!_queuePlayWhenReady) return;
     try {
       if (_hasCurrentQueueIndex) {
         _addToHistory(_queueList[_currentQueueIndex]);
@@ -1666,7 +1703,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         await playAgain();
       } else {
         // For all other cases (next song, repeat all, auto-play), skipToNext handles it
-        await skipToNext();
+        await skipToNext(playWhenReady: true, fromCompletion: true);
       }
     } catch (e, stackTrace) {
       logger.log(
@@ -1754,6 +1791,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   Future<void> addToQueue(Map song, {bool playNext = false}) async {
     _resumeRestoreAttempted = true;
+    // Inserting shifts the crossfade target index.
+    if (playNext) unawaited(_cancelCrossfade());
     try {
       if (song['ytid'] == null || song['ytid'].toString().isEmpty) {
         logger.log('Invalid song data for queue');
@@ -1870,6 +1909,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
       final shuffleAfterReplace = shuffle ?? shuffleNotifier.value;
       final generation = replace ? ++_queueGeneration : _queueGeneration;
       if (replace) {
+        unawaited(_cancelCrossfade());
         // Queue-Replace verwirft eine ausstehende Resume-Position
         // und bricht einen noch laufenden Restore ab (C6/C7).
         _clearPendingResume();
@@ -1984,6 +2024,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
   Future<void> removeFromQueue(int index) async {
     try {
       if (index < 0 || index >= _queueList.length) return;
+      // Indices shift: a crossfade target would point at the wrong song.
+      unawaited(_cancelCrossfade());
       // Indizes verschieben sich: geplante Fehler-Aktion waere falsch.
       if (index <= _currentQueueIndex) _cancelErrorRetryTimer();
 
@@ -2033,6 +2075,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   }
 
   void _moveQueueEntry(int oldIndex, int newIndex) {
+    unawaited(_cancelCrossfade());
     _cancelErrorRetryTimer();
     final song = _queueList.removeAt(oldIndex);
     _queueList.insert(newIndex, song);
@@ -2088,6 +2131,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   void clearQueue() {
     try {
+      unawaited(_cancelCrossfade());
       _cancelErrorRetryTimer();
       _queueGeneration++;
       _resumeRestoreAttempted = true;
@@ -2193,7 +2237,19 @@ class MusifyAudioHandler extends BaseAudioHandler {
     int index, {
     bool playWhenReady = true,
     bool isErrorRetry = false,
+    bool fromCompletion = false,
   }) async {
+    // Any explicit load supersedes a running crossfade. The handover
+    // path clears the crossfade state before calling this, so its
+    // cancel is a no-op there.
+    unawaited(_cancelCrossfade());
+    if (_pendingHandoverYtid != null &&
+        (index < 0 ||
+            index >= _queueList.length ||
+            _queueList[index]['ytid']?.toString() != _pendingHandoverYtid)) {
+      _pendingHandoverPosition = null;
+      _pendingHandoverYtid = null;
+    }
     if (index < 0 || index >= _queueList.length) {
       logger.log('Invalid queue index: $index');
       return;
@@ -2216,20 +2272,19 @@ class MusifyAudioHandler extends BaseAudioHandler {
       }
     }
 
-    // If already loading any song, skip the request
-    // UNLESS we're in the middle of handling a completion event (allow one load attempt)
-    if (_currentLoadingIndex == index && !_completionEventPending) {
+    // Same song already loading: keep the load, but honour the newest
+    // play/pause intent instead of silently dropping the request.
+    if (_currentLoadingIndex == index) {
+      if (!isErrorRetry) _queuePlayWhenReady = playWhenReady;
       return;
     }
 
-    if (_currentLoadingIndex >= 0 &&
-        _completionEventPending &&
-        !_completionHandlerLoadStarted) {
+    // A completion handler may start at most one load, and only if no
+    // newer load is already running. User skips and error retries
+    // always supersede a running load via the transition counter.
+    if (_currentLoadingIndex >= 0 && fromCompletion) {
+      if (_completionHandlerLoadStarted) return;
       _completionHandlerLoadStarted = true;
-    } else if (_currentLoadingIndex >= 0 &&
-        _completionEventPending &&
-        _completionHandlerLoadStarted) {
-      return;
     }
 
     // Start new transition
@@ -2422,44 +2477,127 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
   }
 
-  /// Starts a crossfade to the next song if enabled and the current song
-  /// is within the crossfade window of its end.
-  void _maybeStartCrossfade() {
-    if (!crossfadeEnabled.value || _crossfadeActive) return;
-    if (_currentQueueIndex < 0 || _currentQueueIndex >= _queueList.length - 1) {
-      return;
+  bool _isCrossfadeCurrent(int generation, AudioPlayer player) =>
+      generation == _crossfadeGeneration &&
+      _crossfadeActive &&
+      identical(_crossfadePlayer, player);
+
+  /// Cancels a running crossfade: stops/disposes ONLY the throwaway
+  /// crossfade player and restores the main player's volume. Safe to
+  /// call when no crossfade is running (still invalidates any stale
+  /// crossfade/handover continuation via the generation counter).
+  Future<void> _cancelCrossfade({int? generation}) async {
+    if (generation != null && generation != _crossfadeGeneration) return;
+    _crossfadeGeneration++;
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    final player = _crossfadePlayer;
+    _crossfadePlayer = null;
+    final wasActive = _crossfadeActive;
+    final baseVolume = _crossfadeBaseVolume;
+    final volumeGeneration = _volumeGeneration;
+    _crossfadeActive = false;
+    _crossfadeFromIndex = -1;
+    _crossfadeTargetIndex = -1;
+    _crossfadeProgress = 0;
+    if (!wasActive && player == null) return;
+    // Restore the user's volume, unless they changed it meanwhile.
+    if (volumeGeneration == _volumeGeneration) {
+      try {
+        await audioPlayer.setVolume(baseVolume.clamp(0.0, 1.0));
+      } catch (_) {}
     }
-    final duration = audioPlayer.duration;
-    if (duration == null || duration == Duration.zero) return;
-    final remaining = duration - audioPlayer.position;
-    final crossfadeDur = Duration(seconds: crossfadeDurationSeconds.value);
-    if (remaining <= crossfadeDur && remaining > Duration.zero) {
-      unawaited(_startCrossfadeTo(_currentQueueIndex + 1));
+    if (player != null) {
+      try {
+        await player.stop();
+      } catch (_) {}
+      try {
+        await player.dispose();
+      } catch (_) {}
     }
   }
 
-  Future<void> _startCrossfadeTo(int nextIndex) async {
-    if (_crossfadeActive || nextIndex < 0 || nextIndex >= _queueList.length) {
+  /// Starts a crossfade to the next song if enabled and the current
+  /// song is within the crossfade window of its end. Repeat-one never
+  /// crossfades (the same song repeats); repeat-all wraps to the
+  /// first song; at the queue end with repeat-none, autoplay/completion
+  /// handling owns the transition.
+  void _maybeStartCrossfade() {
+    if (!crossfadeEnabled.value || _crossfadeActive || _crossfadeHandingOver) {
       return;
     }
+    if (!_queuePlayWhenReady || !audioPlayer.playing) return;
+    if (_currentLoadingIndex >= 0 ||
+        audioPlayer.processingState != ProcessingState.ready) {
+      return;
+    }
+    if (sleepTimerExpired || sleepTimerEndOfSong) return;
+    if (repeatNotifier.value == AudioServiceRepeatMode.one) return;
+    if (!_hasCurrentQueueIndex || _queueList.length < 2) return;
+
+    var targetIndex = _currentQueueIndex + 1;
+    if (targetIndex >= _queueList.length) {
+      if (repeatNotifier.value != AudioServiceRepeatMode.all) return;
+      targetIndex = 0;
+    }
+    if (targetIndex == _currentQueueIndex) return;
+
+    final duration = audioPlayer.duration;
+    if (duration == null || duration == Duration.zero) return;
+    final crossfadeDur = Duration(
+      seconds: crossfadeDurationSeconds.value.clamp(0, 12),
+    );
+    if (crossfadeDur <= Duration.zero) return;
+    final remaining = duration - audioPlayer.position;
+    // Too late to resolve + overlap cleanly: let completion advance.
+    if (remaining > crossfadeDur ||
+        remaining <= const Duration(milliseconds: 750)) {
+      return;
+    }
+
+    // Exactly one attempt per song instance, success or failure.
+    final attemptKey =
+        '$_songTransitionCounter:$_currentQueueIndex:'
+        '${_queueList[_currentQueueIndex]['ytid']}->$targetIndex';
+    if (_crossfadeAttemptKey == attemptKey) return;
+    _crossfadeAttemptKey = attemptKey;
+    unawaited(_startCrossfadeTo(targetIndex));
+  }
+
+  Future<void> _startCrossfadeTo(int nextIndex) async {
+    if (_crossfadeActive ||
+        nextIndex < 0 ||
+        nextIndex >= _queueList.length) {
+      return;
+    }
+    final generation = ++_crossfadeGeneration;
+    _crossfadeActive = true;
+    _crossfadeFromIndex = _currentQueueIndex;
+    _crossfadeTargetIndex = nextIndex;
+    _crossfadeBaseVolume = audioPlayer.volume;
+    _crossfadeProgress = 0;
     try {
       final nextSong = _queueList[nextIndex];
       final ytid = nextSong['ytid']?.toString();
-      if (ytid == null || ytid.isEmpty) return;
+      if (ytid == null || ytid.isEmpty) {
+        await _cancelCrossfade(generation: generation);
+        return;
+      }
 
-      _crossfadeActive = true;
-      _crossfadeTargetIndex = nextIndex;
-
-      final player = AudioPlayer();
+      // No interruption/session handling on the throwaway player: it
+      // must never pause or duck the main player.
+      final player = AudioPlayer(
+        handleInterruptions: false,
+        handleAudioSessionActivation: false,
+      );
       _crossfadePlayer = player;
       await player.setVolume(0);
+      if (!_isCrossfadeCurrent(generation, player)) return;
 
       final playback = await _resolvePlaybackSource(cloneMap(nextSong));
+      if (!_isCrossfadeCurrent(generation, player)) return;
       if (playback == null) {
-        await player.dispose();
-        _crossfadePlayer = null;
-        _crossfadeActive = false;
-        _crossfadeTargetIndex = -1;
+        await _cancelCrossfade(generation: generation);
         return;
       }
 
@@ -2468,74 +2606,176 @@ class MusifyAudioHandler extends BaseAudioHandler {
         playback.songUrl,
         playback.isOffline,
       );
+      if (!_isCrossfadeCurrent(generation, player)) return;
       if (source == null) {
-        await player.dispose();
-        _crossfadePlayer = null;
-        _crossfadeActive = false;
-        _crossfadeTargetIndex = -1;
+        await _cancelCrossfade(generation: generation);
         return;
       }
 
-      await player.setAudioSource(source);
-      unawaited(player.play());
+      await player
+          .setAudioSource(source)
+          .timeout(const Duration(seconds: 15));
+      if (!_isCrossfadeCurrent(generation, player)) return;
 
-      _runCrossfade(player, nextIndex);
+      // Intent may have changed while resolving (pause/skip/stop/seek
+      // also cancel via the generation, this covers repeat changes
+      // and queue edits that kept the generation).
+      if (!_queuePlayWhenReady ||
+          repeatNotifier.value == AudioServiceRepeatMode.one ||
+          _currentQueueIndex != _crossfadeFromIndex ||
+          nextIndex >= _queueList.length ||
+          _queueList[nextIndex]['ytid']?.toString() != ytid) {
+        await _cancelCrossfade(generation: generation);
+        return;
+      }
+
+      unawaited(
+        player.play().catchError((Object e, StackTrace stackTrace) {
+          logger.log(
+            'Crossfade player failed to start',
+            error: e,
+            stackTrace: stackTrace,
+          );
+          unawaited(_cancelCrossfade(generation: generation));
+        }),
+      );
+      _runCrossfade(player, nextIndex, generation);
     } catch (e, stackTrace) {
       logger.log('Error starting crossfade', error: e, stackTrace: stackTrace);
-      _crossfadeActive = false;
-      _crossfadeTargetIndex = -1;
+      await _cancelCrossfade(generation: generation);
     }
   }
 
-  void _runCrossfade(AudioPlayer nextPlayer, int nextIndex) {
-    final duration = Duration(seconds: crossfadeDurationSeconds.value);
-    if (duration.inMilliseconds <= 0) {
-      unawaited(_finishCrossfade(nextPlayer, nextIndex));
+  void _runCrossfade(AudioPlayer nextPlayer, int nextIndex, int generation) {
+    final configured = Duration(
+      seconds: crossfadeDurationSeconds.value.clamp(0, 12),
+    );
+    final duration = audioPlayer.duration;
+    final remaining = duration == null
+        ? configured
+        : duration - audioPlayer.position;
+    // Fade over what is actually left of the current song, so the
+    // handover lands at its end instead of seconds after it.
+    if (remaining <= const Duration(milliseconds: 750)) {
+      // Main song already ended while resolving: hand over now
+      // instead of fading silence for the full configured duration.
+      unawaited(_finishCrossfade(nextPlayer, nextIndex, generation));
       return;
     }
-    const step = Duration(milliseconds: 100);
-    final steps = (duration.inMilliseconds / step.inMilliseconds).ceil();
-    var currentStep = 0;
-
+    final fadeDuration = remaining < configured ? remaining : configured;
+    if (fadeDuration <= const Duration(milliseconds: 750)) {
+      unawaited(_finishCrossfade(nextPlayer, nextIndex, generation));
+      return;
+    }
+    final startedAt = DateTime.now();
     _crossfadeTimer?.cancel();
-    _crossfadeTimer = Timer.periodic(step, (timer) async {
-      currentStep++;
-      final t = currentStep / steps;
-      if (t >= 1.0) {
+    _crossfadeTimer = Timer.periodic(const Duration(milliseconds: 100), (
+      timer,
+    ) async {
+      if (!_isCrossfadeCurrent(generation, nextPlayer)) {
         timer.cancel();
-        await _finishCrossfade(nextPlayer, nextIndex);
         return;
       }
+      final elapsed = DateTime.now().difference(startedAt);
+      var t = elapsed.inMilliseconds / fadeDuration.inMilliseconds;
+      if (t > 1) t = 1;
+      _crossfadeProgress = t;
       try {
-        await audioPlayer.setVolume((1.0 - t).clamp(0, 1));
-        await nextPlayer.setVolume(t.clamp(0, 1));
+        await audioPlayer.setVolume(
+          (_crossfadeBaseVolume * (1 - t)).clamp(0.0, 1.0),
+        );
+        if (!_isCrossfadeCurrent(generation, nextPlayer)) return;
+        await nextPlayer.setVolume(
+          (_crossfadeBaseVolume * t).clamp(0.0, 1.0),
+        );
       } catch (_) {}
+      if (!_isCrossfadeCurrent(generation, nextPlayer)) return;
+      if (t >= 1 ||
+          nextPlayer.processingState == ProcessingState.completed) {
+        timer.cancel();
+        await _finishCrossfade(nextPlayer, nextIndex, generation);
+      }
     });
   }
 
-  Future<void> _finishCrossfade(AudioPlayer nextPlayer, int nextIndex) async {
+  /// Hands playback back to the main player at the position the
+  /// crossfade player reached, then disposes only the crossfade
+  /// player. The main player is never stopped for disposal and never
+  /// disposed.
+  Future<void> _finishCrossfade(
+    AudioPlayer nextPlayer,
+    int nextIndex,
+    int generation,
+  ) async {
+    if (!_isCrossfadeCurrent(generation, nextPlayer)) return;
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
-    try {
-      await audioPlayer.stop();
-      await audioPlayer.setVolume(1);
-      await audioPlayer.dispose();
-    } catch (_) {}
+    if (nextIndex < 0 ||
+        nextIndex >= _queueList.length ||
+        repeatNotifier.value == AudioServiceRepeatMode.one) {
+      await _cancelCrossfade(generation: generation);
+      return;
+    }
 
-    // Promote the crossfade player to the main player.
-    // We cannot reassign `audioPlayer` (it's late final), so instead we
-    // keep using the crossfade player as the new source of truth by
-    // swapping internal references where possible. For simplicity we
-    // just play the next song through the regular path.
+    // Completion was suppressed for this transition, so record the
+    // finished song in history here (exactly once, at handover).
+    if (_crossfadeFromIndex >= 0 &&
+        _crossfadeFromIndex < _queueList.length) {
+      _addToHistory(_queueList[_crossfadeFromIndex]);
+    }
+    final handoverPosition = nextPlayer.position;
+    final targetYtid = _queueList[nextIndex]['ytid']?.toString();
+    final baseVolume = _crossfadeBaseVolume;
+    final volumeGeneration = _volumeGeneration;
+    final queueGeneration = _queueGeneration;
+    final transition = _songTransitionCounter;
+
+    // Claim the handover. From here, _cancelCrossfade (skip/stop/seek)
+    // bumps the generation and aborts us after the awaits below;
+    // pause only flips the intent and the next song loads paused.
+    _crossfadeGeneration++;
+    final handoverGeneration = _crossfadeGeneration;
     _crossfadeActive = false;
+    _crossfadeHandingOver = true;
     _crossfadePlayer = null;
+    _crossfadeFromIndex = -1;
     _crossfadeTargetIndex = -1;
-    try {
-      await nextPlayer.setVolume(1);
-      await nextPlayer.dispose();
-    } catch (_) {}
+    _crossfadeProgress = 0;
 
-    await _playFromQueue(nextIndex);
+    try {
+      try {
+        await nextPlayer.pause();
+      } catch (_) {}
+      if (volumeGeneration == _volumeGeneration) {
+        try {
+          await audioPlayer.setVolume(baseVolume.clamp(0.0, 1.0));
+        } catch (_) {}
+      }
+
+      final superseded =
+          handoverGeneration != _crossfadeGeneration ||
+          queueGeneration != _queueGeneration ||
+          transition != _songTransitionCounter ||
+          nextIndex >= _queueList.length ||
+          _queueList[nextIndex]['ytid']?.toString() != targetYtid;
+      if (superseded) return;
+
+      if (handoverPosition > const Duration(seconds: 1) &&
+          targetYtid != null &&
+          targetYtid.isNotEmpty) {
+        _pendingHandoverPosition = handoverPosition;
+        _pendingHandoverYtid = targetYtid;
+      } else {
+        _pendingHandoverPosition = null;
+        _pendingHandoverYtid = null;
+      }
+      await _playFromQueue(nextIndex, playWhenReady: _queuePlayWhenReady);
+    } finally {
+      _crossfadeHandingOver = false;
+      try {
+        await nextPlayer.dispose();
+      } catch (_) {}
+    }
   }
 
   Map? _firstPlayableSong(Iterable songs) {
@@ -2697,14 +2937,36 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _sameSongRetryCount = 0;
     _sameSongRetryIndex = -1;
     try {
+      // A song is already loading: only record the intent. Playing
+      // the old source now would blast it briefly before the load
+      // lands; the load completion honours _queuePlayWhenReady.
+      if (_currentLoadingIndex >= 0) return;
       final playerState = audioPlayer.processingState;
-      if (audioPlayer.audioSource == null ||
+      if (playerState == ProcessingState.completed &&
+          audioPlayer.audioSource != null &&
+          _playerSourceMatchesCurrentSong()) {
+        // Songende (incl. Repeat-One): von vorne auf der geladenen
+        // Quelle statt komplett neu zu laden.
+        try {
+          await audioPlayer.seek(Duration.zero);
+        } catch (e, stackTrace) {
+          logger.log(
+            'Seek to start failed, reloading song',
+            error: e,
+            stackTrace: stackTrace,
+          );
+          if (_hasCurrentQueueIndex) {
+            await _playFromQueue(_currentQueueIndex, playWhenReady: true);
+          }
+          return;
+        }
+        if (!_queuePlayWhenReady) return;
+      } else if (audioPlayer.audioSource == null ||
           playerState == ProcessingState.idle ||
           playerState == ProcessingState.completed) {
-        // Keine Quelle, Fehler-Idle (z. B. nach Netzabbruch) oder
-        // Songende: Queue am aktuellen Index frisch laden, sonst
-        // waere play() auf der toten Quelle ein No-Op und die App
-        // bliebe im kaputten Zustand haengen.
+        // Keine Quelle oder Fehler-Idle (z. B. nach Netzabbruch):
+        // Queue am aktuellen Index frisch laden, sonst waere play()
+        // auf der toten Quelle ein No-Op.
         if (_hasCurrentQueueIndex) {
           await _playFromQueue(_currentQueueIndex, playWhenReady: true);
           return;
@@ -2746,6 +3008,8 @@ class MusifyAudioHandler extends BaseAudioHandler {
     // auf Mobilgeraeten: der Ladeabschluss respektiert sie (C1).
     _queuePlayWhenReady = false;
     _interruptedWhilePlaying = false;
+    // During a crossfade handover the next song simply loads paused.
+    if (!_crossfadeHandingOver) unawaited(_cancelCrossfade());
     _cancelErrorRetryTimer();
     _bufferingWatchdogTimer?.cancel();
     _bufferingWatchdogTimer = null;
@@ -2772,8 +3036,24 @@ class MusifyAudioHandler extends BaseAudioHandler {
   }
 
   Future<void> setVolume(double value) async {
+    _volumeGeneration++;
+    final clamped = value.clamp(0.0, 1.0);
     try {
-      await audioPlayer.setVolume(value.clamp(0.0, 1.0));
+      if (_crossfadeActive) {
+        // The fade continues from the new base volume.
+        _crossfadeBaseVolume = clamped;
+        await audioPlayer.setVolume(
+          (clamped * (1 - _crossfadeProgress)).clamp(0.0, 1.0),
+        );
+        final crossfadePlayer = _crossfadePlayer;
+        if (crossfadePlayer != null) {
+          await crossfadePlayer.setVolume(
+            (clamped * _crossfadeProgress).clamp(0.0, 1.0),
+          );
+        }
+      } else {
+        await audioPlayer.setVolume(clamped);
+      }
     } catch (e, stackTrace) {
       logger.log('Error in setVolume()', error: e, stackTrace: stackTrace);
     }
@@ -2805,6 +3085,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _preservePlayingOnStop = false;
     _debounceTimer?.cancel();
     _preloadTimer?.cancel();
+    unawaited(_cancelCrossfade());
+    _pendingHandoverPosition = null;
+    _pendingHandoverYtid = null;
     _cancelErrorRetryTimer();
     _bufferingWatchdogTimer?.cancel();
     _bufferingWatchdogTimer = null;
@@ -2857,8 +3140,23 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> seek(Duration position) async {
-    // Explizites Seek verwirft eine ausstehende Resume-Position.
+    // Explizites Seek verwirft eine ausstehende Resume-Position und
+    // bricht einen laufenden Crossfade ab (Volume wird restauriert).
     _clearPendingResume();
+    _pendingHandoverPosition = null;
+    _pendingHandoverYtid = null;
+    unawaited(_cancelCrossfade());
+    // Seeking well before the crossfade window re-arms the one
+    // crossfade attempt for when the song reaches its end again.
+    final seekDuration = audioPlayer.duration;
+    if (seekDuration != null &&
+        position <
+            seekDuration -
+                Duration(
+                  seconds: crossfadeDurationSeconds.value.clamp(0, 12) + 2,
+                )) {
+      _crossfadeAttemptKey = null;
+    }
     try {
       listeningStatsService.recordListeningSessionProgress(
         wasPlaying: audioPlayer.playing,
@@ -3213,6 +3511,32 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _clearPendingResume();
       }
 
+      // Crossfade handover: continue where the overlap player was,
+      // instead of restarting the song from zero.
+      final handoverPosition = _pendingHandoverPosition;
+      if (handoverPosition != null) {
+        if (_pendingHandoverYtid == song['ytid']?.toString()) {
+          var target = handoverPosition;
+          final knownDuration = loadedDuration ?? audioPlayer.duration;
+          if (knownDuration != null &&
+              knownDuration > const Duration(seconds: 1) &&
+              target >= knownDuration - const Duration(seconds: 1)) {
+            target = knownDuration - const Duration(seconds: 1);
+          }
+          try {
+            await audioPlayer.seek(target);
+          } catch (e, stackTrace) {
+            logger.log(
+              'Error seeking to crossfade handover position',
+              error: e,
+              stackTrace: stackTrace,
+            );
+          }
+        }
+        _pendingHandoverPosition = null;
+        _pendingHandoverYtid = null;
+      }
+
       final resolvedDuration = loadedDuration ?? audioPlayer.duration;
       if (resolvedDuration != null && _playerSourceMatchesCurrentSong()) {
         _updateCurrentMediaItemWithDuration(
@@ -3529,15 +3853,23 @@ class MusifyAudioHandler extends BaseAudioHandler {
   Future<void> skipToQueueItem(int index) => skipToSong(index);
 
   @override
-  Future<void> skipToNext({bool playWhenReady = true}) async {
+  Future<void> skipToNext({
+    bool playWhenReady = true,
+    bool fromCompletion = false,
+  }) async {
     _clearPendingResume();
-    await _skipToNextFrom(_currentQueueIndex, playWhenReady: playWhenReady);
+    await _skipToNextFrom(
+      _currentQueueIndex,
+      playWhenReady: playWhenReady,
+      fromCompletion: fromCompletion,
+    );
   }
 
   Future<void> _skipToNextFrom(
     int index, {
     bool playWhenReady = true,
     bool isErrorRetry = false,
+    bool fromCompletion = false,
   }) async {
     try {
       if (index < _queueList.length - 1) {
@@ -3545,6 +3877,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           index + 1,
           playWhenReady: playWhenReady,
           isErrorRetry: isErrorRetry,
+          fromCompletion: fromCompletion,
         );
       } else if (repeatNotifier.value == AudioServiceRepeatMode.all &&
           _queueList.isNotEmpty) {
@@ -3552,6 +3885,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           0,
           playWhenReady: playWhenReady,
           isErrorRetry: isErrorRetry,
+          fromCompletion: fromCompletion,
         );
       } else if (playNextSongAutomatically.value &&
           _currentLoadingIndex == -1) {
@@ -3610,6 +3944,20 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   Future<void> playAgain() async {
     try {
+      unawaited(_cancelCrossfade());
+      // Dead/idle source (stream died at the end): reload instead of
+      // seeking on a source that will never play again.
+      if (audioPlayer.audioSource == null ||
+          audioPlayer.processingState == ProcessingState.idle ||
+          !_playerSourceMatchesCurrentSong()) {
+        if (_hasCurrentQueueIndex) {
+          await _playFromQueue(
+            _currentQueueIndex,
+            playWhenReady: _queuePlayWhenReady,
+          );
+        }
+        return;
+      }
       listeningStatsService.finishListeningSession(
         countCurrentTick: true,
         wasPlaying: audioPlayer.playing,
@@ -3620,11 +3968,23 @@ class MusifyAudioHandler extends BaseAudioHandler {
         listeningStatsService.startListeningSession(
           song,
           duration: audioPlayer.duration,
-          isPlaying:
-              audioPlayer.playing &&
-              audioPlayer.processingState == ProcessingState.ready,
+          isPlaying: _queuePlayWhenReady,
         );
         unawaited(updateRecentlyPlayed(song['ytid'], songFallback: song));
+      }
+      // seek() alone does not resume after ProcessingState.completed:
+      // without play() repeat-one silently stops at the song end.
+      if (_queuePlayWhenReady) {
+        unawaited(
+          audioPlayer.play().catchError((Object e, StackTrace stackTrace) {
+            logger.log(
+              'Error restarting song for repeat-one',
+              error: e,
+              stackTrace: stackTrace,
+            );
+            _onStreamError(e);
+          }),
+        );
       }
       _scheduleResumeSave();
     } catch (e, stackTrace) {
@@ -3651,6 +4011,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
     List<Map> unplayedManualSongs,
     Set<String> manualSongIds,
   ) {
+    unawaited(_cancelCrossfade());
     _cancelErrorRetryTimer();
     final currentSong = _queueList[_currentQueueIndex];
     final shuffledQueue = shuffleQueueOrder(
@@ -3675,6 +4036,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _currentQueueIndex < 0 ||
         _currentQueueIndex >= _queueList.length)
       return;
+    unawaited(_cancelCrossfade());
     _cancelErrorRetryTimer();
 
     final currentSong = _queueList[_currentQueueIndex];
@@ -3766,6 +4128,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
   @override
   Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async {
     try {
+      if (repeatMode != repeatNotifier.value) {
+        unawaited(_cancelCrossfade());
+      }
       repeatNotifier.value = repeatMode;
       unawaited(Hive.box('settings').put('repeatMode', repeatMode.index));
 
@@ -3811,6 +4176,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
 
   Future<void> setSleepTimerEndOfSong() async {
     try {
+      unawaited(_cancelCrossfade());
       _sleepTimer?.cancel();
       sleepTimerExpired = false;
       sleepTimerEndOfSong = true;
