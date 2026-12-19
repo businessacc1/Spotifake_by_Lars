@@ -119,6 +119,9 @@ var _songLikeUpdateToken = 0;
 final _latestSongLikeUpdateTokens = <String, int>{};
 
 final lyrics = ValueNotifier<String?>(null);
+
+/// v5.5: Playlist, aus der die aktuelle Queue stammt (Plus/Minus).
+final currentQueuePlaylistId = ValueNotifier<String?>(null);
 String? lastFetchedLyrics;
 
 void reloadSongLibraryStateFromStorage() {

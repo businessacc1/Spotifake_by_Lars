@@ -193,9 +193,13 @@ class NowPlayingControls extends StatelessWidget {
                 ),
               ),
               SizedBox(height: arcTopGap),
-              ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: arcMaxWidth),
-                child: const ArcProgress(),
+              // v5.5: Bogen tiefer, Play-Button bleibt exakt gleich.
+              Transform.translate(
+                offset: const Offset(0, 12),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: arcMaxWidth),
+                  child: const ArcProgress(),
+                ),
               ),
               SizedBox(height: playTopGap),
                 PlayerControlButtons(

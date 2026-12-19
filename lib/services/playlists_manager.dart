@@ -1171,6 +1171,23 @@ Future<Map?> getPlaylistInfoForWidget(
   return _fetchYouTubePlaylist(normalizedId);
 }
 
+/// v5.5 Plus/Minus: eigene Playlist per ID (inkl. Ordner).
+Map? customPlaylistById(String? playlistId) =>
+    playlistId == null ? null : _findCustomPlaylist(playlistId)?.playlist;
+
+bool songInCustomPlaylist(String? playlistId, String? songId) {
+  if (playlistId == null || songId == null || songId.isEmpty) return false;
+  final list = customPlaylistById(playlistId)?['list'];
+  return list is List &&
+      list.any((s) => s is Map && s['ytid']?.toString() == songId);
+}
+
+bool removeSongFromCustomPlaylistById(String playlistId, Map song) {
+  final playlist = customPlaylistById(playlistId);
+  if (playlist == null) return false;
+  return removeSongFromPlaylist(playlist, song);
+}
+
 ({Map playlist, bool isFromFolder})? _findCustomPlaylist(String playlistId) {
   final normalizedId = _playlistId(playlistId);
   if (normalizedId == null) return null;

@@ -173,6 +173,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
   bool _backgroundAddUrgentIsErrorRetry = false;
   Duration? _pendingHandoverPosition;
   String? _pendingHandoverYtid;
+  AudioPlayer? _handoverLivePlayer;
 
   // Wiedergabe-Wiederaufnahme (v5.2 Zusatz): Queue, Index, Position,
   // Shuffle und Spielzustand werden persistent gespeichert und beim
@@ -2126,7 +2127,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
     bool replace = false,
     int? startIndex,
     bool? shuffle,
+    String? sourcePlaylistId,
   }) async {
+    if (replace) currentQueuePlaylistId.value = sourcePlaylistId;
     try {
       final manuallyAddedSongs = replace ? _getUnplayedManualSongs() : <Map>[];
       final shuffleAfterReplace = shuffle ?? shuffleNotifier.value;
@@ -3026,14 +3029,25 @@ class MusifyAudioHandler extends BaseAudioHandler {
     _crossfadeProgress = 0;
 
     try {
-      try {
-        await nextPlayer.pause();
-      } catch (_) {}
-      if (volumeGeneration == _volumeGeneration) {
+      // v5.5 Rucker-Fix: Overlap-Player NICHT pausieren. Er spielt
+      // mit voller Lautstärke weiter, während der Haupt-Player den
+      // Song lädt/seekt; erst danach wird er gestoppt. Vorher:
+      // Pause -> Laden -> ~0.5 s Stille.
+      _handoverLivePlayer = nextPlayer;
+      if (!_queuePlayWhenReady) {
         try {
-          await audioPlayer.setVolume(baseVolume.clamp(0.0, 1.0));
+          await nextPlayer.pause();
+        } catch (_) {}
+      } else {
+        try {
+          await nextPlayer.setVolume(baseVolume.clamp(0.0, 1.0));
         } catch (_) {}
       }
+      // Haupt-Player stumm laden (alter Song-Tail), Lautstärke
+      // erst nach dem Start wieder hoch (siehe unten).
+      try {
+        await audioPlayer.setVolume(0);
+      } catch (_) {}
 
       final superseded =
           handoverGeneration != _crossfadeGeneration ||
@@ -3053,8 +3067,35 @@ class MusifyAudioHandler extends BaseAudioHandler {
         _pendingHandoverYtid = null;
       }
       await _playFromQueue(nextIndex, playWhenReady: _queuePlayWhenReady);
+      // Haupt-Player läuft jetzt: kurz überblenden statt hart
+      // abschneiden, dann Overlap-Player stoppen.
+      if (_queuePlayWhenReady && audioPlayer.playing) {
+        for (var step = 1; step <= 4; step++) {
+          final t = step / 4;
+          try {
+            await audioPlayer.setVolume(
+              (baseVolume * t).clamp(0.0, 1.0),
+            );
+            await nextPlayer.setVolume(
+              (baseVolume * (1 - t)).clamp(0.0, 1.0),
+            );
+          } catch (_) {}
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        }
+      }
+      if (volumeGeneration == _volumeGeneration) {
+        try {
+          await audioPlayer.setVolume(baseVolume.clamp(0.0, 1.0));
+        } catch (_) {}
+      }
     } finally {
       _crossfadeHandingOver = false;
+      if (identical(_handoverLivePlayer, nextPlayer)) {
+        _handoverLivePlayer = null;
+      }
+      try {
+        await nextPlayer.stop();
+      } catch (_) {}
       try {
         await nextPlayer.dispose();
       } catch (_) {}
@@ -3825,7 +3866,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
       final handoverPosition = _pendingHandoverPosition;
       if (handoverPosition != null) {
         if (_pendingHandoverYtid == song['ytid']?.toString()) {
-          var target = handoverPosition;
+          // v5.5: frische Position des noch laufenden Overlap-
+          // Players, sonst Wiederholung/Stille beim Wechsel.
+          var target = _handoverLivePlayer?.position ?? handoverPosition;
           final knownDuration = loadedDuration ?? audioPlayer.duration;
           if (knownDuration != null &&
               knownDuration > const Duration(seconds: 1) &&
@@ -4026,6 +4069,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
           replace: true,
           startIndex: songIndex,
           shuffle: shuffle,
+          sourcePlaylistId: playlist['ytid']?.toString(),
         );
       }
     } catch (e, stackTrace) {

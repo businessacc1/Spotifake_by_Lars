@@ -41,7 +41,6 @@ import 'package:musify/utilities/sort_utils.dart';
 import 'package:musify/widgets/edit_playlist_dialog.dart';
 import 'package:musify/widgets/mini_player_bottom_space.dart';
 import 'package:musify/widgets/playlist_hero_artwork.dart';
-import 'package:musify/widgets/playlist_page/add_to_playlist_button.dart';
 import 'package:musify/widgets/playlist_page/download_button.dart';
 import 'package:musify/widgets/playlist_page/empty_playlist_state.dart';
 import 'package:musify/widgets/playlist_page/like_button.dart';
@@ -326,13 +325,16 @@ class _PlaylistPageState extends State<PlaylistPage> {
 
     return Column(
       children: [
-        PlaylistHeader(
-          title: _playlistTitle,
-          songsLength: songsLength,
-          isAlbum: _playlist['isAlbum'] == true,
-          isArtist: widget.isArtist,
-          showTitle: false,
-        ),
+        // v5.5 schlanker: keine Song-Anzahl / «Wiedergabeliste»-Info
+        // oben (nur Künstler-Info bleibt), Anzahl steht bei den Tools.
+        if (widget.isArtist)
+          PlaylistHeader(
+            title: _playlistTitle,
+            isArtist: true,
+            showTitle: false,
+          )
+        else
+          const SizedBox(height: 12),
         if (songsLength > 0)
           PlaylistActionButtons(
             onPlay: () => audioHandler.playPlaylistSong(
@@ -347,6 +349,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
                 List<Map>.from(songs.whereType<Map>()),
                 replace: true,
                 shuffle: true,
+                sourcePlaylistId: _resolvedPlaylistId,
               );
             },
           ),
@@ -363,12 +366,16 @@ class _PlaylistPageState extends State<PlaylistPage> {
                   playlistId: _resolvedPlaylistId ?? '',
                   playlistData: () => _playlist,
                 ),
-              if (!offlineMode.value) ...[
-                PlaylistAddToPlaylistButton(
-                  resolvePlaylist: () async => _playlist,
+              // v5.5: «Add to Playlist»-Tool entfernt.
+              if (!offlineMode.value && !isUserCreated) _buildSyncButton(),
+              Flexible(
+                child: Text(
+                  '$songsLength ${context.l10n!.songs}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium,
                 ),
-                if (!isUserCreated) _buildSyncButton(),
-              ],
+              ),
               if (songsLength > 0) _buildDownloadButton(),
               if (isUserCreated) _buildEditButton(),
             ],

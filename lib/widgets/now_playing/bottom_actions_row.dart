@@ -33,6 +33,7 @@ import 'package:musify/services/playlist_download_service.dart';
 import 'package:musify/services/playlists_manager.dart';
 import 'package:musify/services/settings_manager.dart';
 import 'package:musify/utilities/mediaitem.dart';
+import 'package:musify/utilities/flutter_toast.dart';
 import 'package:musify/utilities/playlist_dialogs.dart';
 import 'package:musify/widgets/queue_list_view.dart';
 import 'package:musify/widgets/song_rename_menu.dart';
@@ -243,18 +244,43 @@ class _BottomActionsRowState extends State<BottomActionsRow> {
       animation: Listenable.merge([
         userCustomPlaylists,
         userPlaylistFolders,
+        currentQueuePlaylistId,
       ]),
       builder: (_, __) {
+        // v5.5: Läuft eine eigene Playlist und ist der Song drin,
+        // Minus zum Entfernen aus genau dieser Playlist. Sonst Plus
+        // öffnet den Toggle-Dialog (mehrere Playlists möglich).
+        final sourceId = currentQueuePlaylistId.value;
+        final inSource = songInCustomPlaylist(sourceId, audioId);
         return _toolButton(
-          icon: FluentIcons.add_24_regular,
-          activeIcon: FluentIcons.add_24_filled,
-          isActive: _isInAnyCustomPlaylist(),
+          icon: inSource
+              ? FluentIcons.subtract_24_regular
+              : FluentIcons.add_24_regular,
+          activeIcon: inSource
+              ? FluentIcons.subtract_24_filled
+              : FluentIcons.add_24_filled,
+          isActive: inSource || _isInAnyCustomPlaylist(),
           size: size,
-          tooltip: context.l10n!.addToPlaylist,
-          onPressed: () => showAddToPlaylistDialog(
-            context,
-            song: mediaItemToMap(widget.metadata),
-          ),
+          tooltip: inSource
+              ? context.l10n!.removeFromPlaylist
+              : context.l10n!.addToPlaylist,
+          onPressed: () {
+            if (inSource && sourceId != null) {
+              final ok = removeSongFromCustomPlaylistById(
+                sourceId,
+                mediaItemToMap(widget.metadata),
+              );
+              showToast(
+                context,
+                ok ? context.l10n!.songRemoved : context.l10n!.error,
+              );
+            } else {
+              showAddToPlaylistDialog(
+                context,
+                song: mediaItemToMap(widget.metadata),
+              );
+            }
+          },
         );
       },
     );

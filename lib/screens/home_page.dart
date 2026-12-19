@@ -360,10 +360,10 @@ class _CompactStatsStrip extends StatelessWidget {
             child: InkWell(
               onTap: () => context.go(NavigationManager.settingsPath),
               child: Container(
-                constraints: const BoxConstraints(minHeight: 44),
+                constraints: const BoxConstraints(minHeight: 62),
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
+                  horizontal: 16,
+                  vertical: 14,
                 ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(14),
@@ -373,7 +373,7 @@ class _CompactStatsStrip extends StatelessWidget {
                   children: [
                     Icon(
                       FluentIcons.data_usage_24_filled,
-                      size: 16,
+                      size: 24,
                       color: colorScheme.primary,
                     ),
                     const SizedBox(width: 8),
@@ -388,7 +388,7 @@ class _CompactStatsStrip extends StatelessWidget {
                               text:
                                   '${context.l10n!.statisticsThisMonth}  ',
                               style: TextStyle(
-                                fontSize: AppType.sizeCaption,
+                                fontSize: AppType.sizeBody,
                                 fontWeight: FontWeight.w500,
                                 color: muted,
                               ),
@@ -396,7 +396,7 @@ class _CompactStatsStrip extends StatelessWidget {
                             TextSpan(
                               text: listeningTime,
                               style: TextStyle(
-                                fontSize: AppType.sizeBodySmall,
+                                fontSize: AppType.sizeHeadlineSmall,
                                 fontWeight: FontWeight.w700,
                                 color: colorScheme.onSurface,
                               ),
@@ -411,7 +411,7 @@ class _CompactStatsStrip extends StatelessWidget {
                       const SizedBox(width: 10),
                       Icon(
                         FluentIcons.music_note_1_24_regular,
-                        size: 14,
+                        size: 18,
                         color: muted,
                       ),
                       const SizedBox(width: 4),
@@ -421,7 +421,7 @@ class _CompactStatsStrip extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: AppType.sizeCaption,
+                            fontSize: AppType.sizeBody,
                             fontWeight: FontWeight.w500,
                             color: muted,
                           ),
@@ -432,7 +432,7 @@ class _CompactStatsStrip extends StatelessWidget {
                     const SizedBox(width: 4),
                     Icon(
                       FluentIcons.chevron_right_24_regular,
-                      size: 16,
+                      size: 20,
                       color: muted,
                     ),
                   ],
@@ -658,6 +658,8 @@ class _ScalingPlaylistCarouselState extends State<_ScalingPlaylistCarousel> {
         final pitch = cubeSize + _cardGap;
         return PageView.builder(
           controller: controller,
+          // v5.5: erste Playlist linksbündig, keine Gap/Mitte.
+          padEnds: false,
           itemCount: widget.itemCount,
           // Schatten/Titel der Karten duerfen ueber die
           // Viewport-Kanten hinaus malen statt hart
@@ -729,14 +731,14 @@ class _ScalingPlaylistCarouselState extends State<_ScalingPlaylistCarousel> {
         // damit die Skalierung 1:1 am Finger haengt.
         final near = math.min(distance, 1.0);
         final far = math.min(math.max(distance - 1, 0.0), 1.0);
-        final scale = 1 - 0.18 * near - 0.06 * far;
+        final scale = 1.10 - 0.32 * near - 0.08 * far;
         final opacity = 1 - 0.40 * near - 0.15 * far;
         return Align(
           alignment: Alignment.topCenter,
           child: Padding(
             padding: const EdgeInsets.only(top: 2),
             child: Transform.translate(
-              offset: Offset(0, 6 * near + 4 * far),
+              offset: Offset(0, 10 * near + 6 * far),
               child: Opacity(
                 opacity: opacity,
                 child: GestureDetector(

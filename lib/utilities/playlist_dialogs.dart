@@ -390,13 +390,37 @@ void showAddToPlaylistDialog(
       final colorScheme = Theme.of(context).colorScheme;
       final isLight = Theme.of(context).brightness == Brightness.light;
 
-      void addTo(Map playlist) {
+      // v5.5: Einzelner Song = Toggle pro Playlist, Dialog bleibt
+      // offen, Song kann in mehreren Playlists sein / entfernt werden.
+      void addTo(Map playlist, void Function(void Function()) setState) {
         if (song != null) {
-          GlassSuccessSnackBar.show(
-            context,
-            message: addSongInCustomPlaylist(context, playlist['ytid'], song),
-          );
-        } else if (songs != null && songs.isNotEmpty) {
+          final songId = song['ytid']?.toString();
+          final playlistId = playlist['ytid']?.toString() ?? '';
+          if (songInCustomPlaylist(playlistId, songId)) {
+            final ok = removeSongFromCustomPlaylistById(
+              playlistId,
+              Map<String, dynamic>.from(song as Map),
+            );
+            GlassSuccessSnackBar.show(
+              context,
+              message: ok
+                  ? context.l10n!.songRemoved
+                  : context.l10n!.error,
+            );
+          } else {
+            GlassSuccessSnackBar.show(
+              context,
+              message: addSongInCustomPlaylist(
+                context,
+                playlist['ytid'],
+                song,
+              ),
+            );
+          }
+          setState(() {});
+          return;
+        }
+        if (songs != null && songs.isNotEmpty) {
           GlassSuccessSnackBar.show(
             context,
             message:
@@ -487,10 +511,12 @@ void showAddToPlaylistDialog(
                       ),
                       itemBuilder: (context, index) {
                       final playlist = playlists[index];
+                      return StatefulBuilder(
+                        builder: (context, setRowState) {
                       final title =
                           playlist['title']?.toString().trim() ?? '';
                       return InkWell(
-                        onTap: () => addTo(playlist),
+                        onTap: () => addTo(playlist, setRowState),
                         splashColor: accentGreen.withValues(alpha: 0.12),
                         highlightColor: accentGreen.withValues(alpha: 0.06),
                         child: Padding(
@@ -516,9 +542,21 @@ void showAddToPlaylistDialog(
                                   ),
                                 ),
                               ),
+                              if (song != null)
+                                Icon(
+                                  songInCustomPlaylist(
+                                        playlist['ytid']?.toString(),
+                                        song['ytid']?.toString(),
+                                      )
+                                      ? FluentIcons.subtract_24_filled
+                                      : FluentIcons.add_24_regular,
+                                  color: accentGreen,
+                                ),
                             ],
                           ),
                         ),
+                      );
+                        },
                       );
                     },
                     ),
