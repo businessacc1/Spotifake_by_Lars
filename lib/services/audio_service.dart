@@ -167,6 +167,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
   // on every position tick and hammer stream resolution.
   String? _crossfadeAttemptKey;
   int _volumeGeneration = 0;
+  bool _backgroundAddInFlight = false;
+  bool _backgroundAddUrgentPending = false;
+  bool _backgroundAddUrgentIsErrorRetry = false;
   Duration? _pendingHandoverPosition;
   String? _pendingHandoverYtid;
 
@@ -300,7 +303,9 @@ class MusifyAudioHandler extends BaseAudioHandler {
       (hasNext ||
           repeatNotifier.value == AudioServiceRepeatMode.all ||
           (playNextSongAutomatically.value &&
-              audioPlayer.playing &&
+              (audioPlayer.playing ||
+                  audioPlayer.processingState ==
+                      ProcessingState.completed) &&
               !offlineMode.value &&
               repeatNotifier.value == AudioServiceRepeatMode.none &&
               _currentLoadingIndex == -1));
@@ -1418,7 +1423,7 @@ class MusifyAudioHandler extends BaseAudioHandler {
       (index >= 0 && index + 1 < _queueList.length) ||
       (repeatNotifier.value == AudioServiceRepeatMode.all &&
           _queueList.isNotEmpty) ||
-      playNextSongAutomatically.value;
+      (playNextSongAutomatically.value && !offlineMode.value);
 
   void _cancelErrorRetryTimer() {
     _errorRetryTimer?.cancel();
@@ -1810,51 +1815,138 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
   }
 
-  /// Queues one similar song when the current song is the last of the queue.
-  Future<void> _backgroundAddSongsToQueue() async {
-    // Repeat modes keep the queue cycling, so extending it would corrupt it.
-    if (offlineMode.value ||
-        hasNext ||
-        repeatNotifier.value != AudioServiceRepeatMode.none) {
+  /// Queues one similar song when the current song is the last of
+  /// the queue. [urgent] means playback already reached the end
+  /// (completion or error): retry a few times instead of leaving
+  /// the queue in a dead end. A plain prefetch while playing tries
+  /// once; the completion path retries urgently if it failed.
+  Future<void> _backgroundAddSongsToQueue({
+    bool urgent = false,
+    bool isErrorRetry = false,
+  }) async {
+    if (_backgroundAddInFlight) {
+      // Join the running fetch; if it fails, an urgent caller still
+      // gets its retries afterwards instead of a dead end.
+      if (urgent) {
+        _backgroundAddUrgentPending = true;
+        _backgroundAddUrgentIsErrorRetry = isErrorRetry;
+      }
       return;
     }
-
-    final baseYtid = _getCurrentSongForRecommendations()?['ytid']?.toString();
-    if (baseYtid == null || baseYtid.isEmpty || isLocalSongId(baseYtid)) return;
-
+    _backgroundAddInFlight = true;
+    var inserted = false;
     try {
-      final knownYtids = <String>{};
-      for (final song in _queueList) {
-        if (song['ytid'] != null) knownYtids.add(song['ytid'].toString());
-      }
-      for (final song in _historyList) {
-        if (song['ytid'] != null) knownYtids.add(song['ytid'].toString());
-      }
-
-      final recommended =
-          await getSimilarSong(baseYtid, excludedYtIds: knownYtids).timeout(
-            const Duration(seconds: 10),
-            onTimeout: () {
-              logger.log('Background song fetch timed out');
-              return null;
-            },
-          );
-
-      // The user may have skipped, paused or extended the queue meanwhile.
-      final isStillRelevant =
-          audioPlayer.playing &&
-          !hasNext &&
-          _getCurrentSongForRecommendations()?['ytid']?.toString() == baseYtid;
-      if (recommended == null || !isStillRelevant) return;
-
-      await _insertRecommendedSong(recommended);
-    } catch (e, stackTrace) {
-      logger.log(
-        'Error in background song addition',
-        error: e,
-        stackTrace: stackTrace,
+      inserted = await _runBackgroundAddSongsToQueue(
+        urgent: urgent,
+        isErrorRetry: isErrorRetry,
       );
+    } finally {
+      _backgroundAddInFlight = false;
+      if (!inserted && _backgroundAddUrgentPending) {
+        _backgroundAddUrgentPending = false;
+        final pendingIsErrorRetry = _backgroundAddUrgentIsErrorRetry;
+        _backgroundAddUrgentIsErrorRetry = false;
+        unawaited(
+          _backgroundAddSongsToQueue(
+            urgent: true,
+            isErrorRetry: pendingIsErrorRetry,
+          ),
+        );
+      } else {
+        _backgroundAddUrgentPending = false;
+        _backgroundAddUrgentIsErrorRetry = false;
+      }
     }
+  }
+
+  Future<bool> _runBackgroundAddSongsToQueue({
+    required bool urgent,
+    required bool isErrorRetry,
+  }) async {
+    // Repeat modes keep the queue cycling, so extending it would corrupt it.
+    if (!playNextSongAutomatically.value ||
+        offlineMode.value ||
+        hasNext ||
+        repeatNotifier.value != AudioServiceRepeatMode.none ||
+        sleepTimerExpired) {
+      return false;
+    }
+
+    final baseIndex = _currentQueueIndex;
+    final baseYtid = _hasCurrentQueueIndex
+        ? _queueList[baseIndex]['ytid']?.toString()
+        : null;
+    if (baseYtid == null || baseYtid.isEmpty || isLocalSongId(baseYtid)) {
+      return false;
+    }
+    final generation = _queueGeneration;
+
+    bool stillRelevant() {
+      if (generation != _queueGeneration ||
+          _currentQueueIndex != baseIndex ||
+          baseIndex >= _queueList.length ||
+          _queueList[baseIndex]['ytid']?.toString() != baseYtid ||
+          hasNext ||
+          !playNextSongAutomatically.value ||
+          offlineMode.value ||
+          repeatNotifier.value != AudioServiceRepeatMode.none ||
+          sleepTimerExpired) {
+        return false;
+      }
+      if (audioPlayer.playing) return true;
+      // At the queue end the player is completed (or idle after an
+      // error), not playing: requiring `playing` here discarded
+      // every recommendation fetched after completion and left
+      // autoplay in a dead end. The play intent distinguishes
+      // "ended, keep going" from "user paused/stopped".
+      final state = audioPlayer.processingState;
+      return _queuePlayWhenReady &&
+          (state == ProcessingState.completed ||
+              state == ProcessingState.idle);
+    }
+
+    final maxAttempts = urgent ? 3 : 1;
+    const retryDelays = [Duration(seconds: 2), Duration(seconds: 5)];
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        await Future.delayed(retryDelays[attempt - 1]);
+      }
+      if (!stillRelevant()) return false;
+      try {
+        final knownYtids = <String>{};
+        for (final song in _queueList) {
+          if (song['ytid'] != null) knownYtids.add(song['ytid'].toString());
+        }
+        for (final song in _historyList) {
+          if (song['ytid'] != null) knownYtids.add(song['ytid'].toString());
+        }
+
+        final recommended =
+            await getSimilarSong(baseYtid, excludedYtIds: knownYtids).timeout(
+              const Duration(seconds: 10),
+              onTimeout: () {
+                logger.log('Background song fetch timed out');
+                return null;
+              },
+            );
+
+        if (recommended == null) continue;
+        if (!stillRelevant()) return false;
+
+        await _insertRecommendedSong(
+          recommended,
+          isErrorRetry: isErrorRetry,
+        );
+        return true;
+      } catch (e, stackTrace) {
+        logger.log(
+          'Error in background song addition',
+          error: e,
+          stackTrace: stackTrace,
+        );
+      }
+    }
+    return false;
   }
 
   Map? _getCurrentSongForRecommendations() {
@@ -1913,7 +2005,10 @@ class MusifyAudioHandler extends BaseAudioHandler {
     }
   }
 
-  Future<void> _insertRecommendedSong(Map song) async {
+  Future<void> _insertRecommendedSong(
+    Map song, {
+    bool isErrorRetry = false,
+  }) async {
     try {
       if (song['ytid'] == null || song['ytid'].toString().isEmpty) {
         logger.log('Invalid recommended song data for queue');
@@ -1932,15 +2027,22 @@ class MusifyAudioHandler extends BaseAudioHandler {
         flagName: 'isAutoPicked',
       );
 
+      final state = audioPlayer.processingState;
       final shouldPlayInsertedSong =
           playNextSongAutomatically.value &&
           !sleepTimerExpired &&
+          _queuePlayWhenReady &&
           _currentLoadingIndex == -1 &&
-          audioPlayer.processingState == ProcessingState.completed &&
+          (state == ProcessingState.completed ||
+              state == ProcessingState.idle) &&
           isCurrentSongAtEnd;
 
       if (shouldPlayInsertedSong) {
-        await _playFromQueue(insertIndex);
+        await _playFromQueue(
+          insertIndex,
+          playWhenReady: true,
+          isErrorRetry: isErrorRetry,
+        );
       } else if (isFirstSong) {
         await _playFromQueue(0);
       }
@@ -4013,9 +4115,19 @@ class MusifyAudioHandler extends BaseAudioHandler {
           fromCompletion: fromCompletion,
         );
       } else if (playNextSongAutomatically.value &&
+          !offlineMode.value &&
+          repeatNotifier.value == AudioServiceRepeatMode.none &&
           _currentLoadingIndex == -1) {
-        // At end of queue with auto-play enabled - trigger background fetch
-        unawaited(_backgroundAddSongsToQueue());
+        // At end of queue with auto-play enabled: fetch urgently
+        // (bounded retries). Record the intent so a manual skip at
+        // the completed end also continues playback.
+        _queuePlayWhenReady = playWhenReady;
+        unawaited(
+          _backgroundAddSongsToQueue(
+            urgent: true,
+            isErrorRetry: isErrorRetry,
+          ),
+        );
       } else {
         if (audioPlayer.processingState != ProcessingState.completed) {
           await stop();
