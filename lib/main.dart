@@ -315,7 +315,7 @@ Future<void> initialisation() async {
     if (isMobilePlatform) {
       audioHandler = await AudioService.init(
         builder: MusifyAudioHandler.new,
-        config: const AudioServiceConfig(
+        config: AudioServiceConfig(
           androidNotificationChannelId: 'com.lars.spotifake',
                     androidNotificationChannelName: 'Spotifree',
           androidNotificationIcon: 'drawable/ic_launcher_foreground',
