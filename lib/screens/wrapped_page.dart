@@ -112,8 +112,8 @@ class _WrappedPageState extends State<WrappedPage> {
       body: SafeArea(
         // Rebuild on stats changes and on rename/restore: stats store
         // original names, Wrapped shows the user-chosen ones.
-        child: ListenableBuilder(
-          listenable: Listenable.merge([
+        child: AnimatedBuilder(
+          animation: Listenable.merge([
             listeningStatsService.revision,
             songNameOverrides,
           ]),

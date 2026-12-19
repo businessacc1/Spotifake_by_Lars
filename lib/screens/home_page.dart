@@ -320,8 +320,8 @@ class _CompactStatsStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     // Live on stats changes and on rename/restore of the top song:
     // stats store the original name, the strip shows the chosen one.
-    return ListenableBuilder(
-      listenable: Listenable.merge([
+    return AnimatedBuilder(
+      animation: Listenable.merge([
         listeningStatsService.revision,
         songNameOverrides,
       ]),

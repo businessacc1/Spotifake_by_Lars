@@ -266,8 +266,8 @@ class SettingsPage extends StatelessWidget {
     // change (revision) or a song is renamed/restored, so spline/year
     // total/top songs and the Wrapped entry never show a cached
     // snapshot or the original name of a renamed top song.
-    return ListenableBuilder(
-      listenable: Listenable.merge([
+    return AnimatedBuilder(
+      animation: Listenable.merge([
         listeningStatsService.revision,
         songNameOverrides,
       ]),
