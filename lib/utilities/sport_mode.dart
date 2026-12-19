@@ -618,13 +618,13 @@ const _sportAppChannel = MethodChannel('spotifree/sport_app');
 /// installiert, keine Launcher-Activity oder kein Android.
 Future<bool> _openPackage(String packageName) async {
   try {
-    return await _sportAppChannel.invokeMethod<bool>(
-          'openPackage',
-          {'package': packageName},
-        ) ??
+    return await _sportAppChannel
+            .invokeMethod<bool>('openPackage', {'package': packageName})
+            .timeout(const Duration(seconds: 5)) ??
         false;
   } catch (_) {
-    // MissingPluginException (kein Android) / PlatformException.
+    // MissingPluginException (kein Android) / PlatformException /
+    // Timeout: als nicht geoeffnet werten, Deep-Link-Fallback laeuft.
     return false;
   }
 }
@@ -638,7 +638,7 @@ Future<bool> _tryDeepLink(String url) async {
     return await launchUrl(
       Uri.parse(url),
       mode: LaunchMode.externalApplication,
-    );
+    ).timeout(const Duration(seconds: 5));
   } catch (_) {
     return false;
   }
@@ -671,6 +671,43 @@ Future<bool> _openSportApp() async {
 }
 
 bool _sportModeStarting = false;
+
+/// Playlist laden mit Deadline: ein haengender Netzwerk-Fetch darf
+/// den Sport-Start (und dessen Guard) nicht fuer immer blockieren.
+/// null = Timeout, leere Liste = Playlist wirklich leer/nicht da.
+Future<List<Map>?> _loadSportSongsWithTimeout(String playlistId) async {
+  try {
+    return await loadSportPlaylistSongs(
+      playlistId,
+    ).timeout(const Duration(seconds: 15));
+  } on TimeoutException {
+    return null;
+  }
+}
+
+/// Ob die Sport-Wiedergabe wirklich gestartet ist.
+///
+/// Nur `hasActivePlayback` genuegt nicht (False-Positive): lief schon
+/// vorher ein Song oder lud einer, war das auch dann true, wenn die
+/// Sport-Playlist gar nicht gestartet ist - die App oeffnete sich
+/// trotzdem. Verifiziert wird deshalb: der aktuelle Queue-Eintrag ist
+/// ein neuer Eintrag (nicht einer von vor dem Start; ein Queue-Replace
+/// erzeugt neue Song-Maps), er gehoert zur Sport-Playlist und die
+/// Wiedergabe ist aktiv.
+bool isSportPlaybackStarted({
+  required Set<int> previousQueueSongIds,
+  required int? currentQueueSongId,
+  required String? currentYtid,
+  required Set<String> sportYtids,
+  required bool hasActivePlayback,
+}) {
+  if (!hasActivePlayback) return false;
+  if (currentQueueSongId == null ||
+      previousQueueSongIds.contains(currentQueueSongId)) {
+    return false;
+  }
+  return currentYtid != null && sportYtids.contains(currentYtid);
+}
 
 /// Sport-Modus starten: Playlist spielen, dann die gewählte
 /// App öffnen. Musik läuft auch weiter, wenn die App fehlt.
@@ -705,8 +742,16 @@ Future<void> _startSportMode(BuildContext context) async {
     if (!context.mounted) return;
   }
 
-  final songs = await loadSportPlaylistSongs(playlistId);
+  final songs = await _loadSportSongsWithTimeout(playlistId);
   if (!context.mounted) return;
+  if (songs == null) {
+    showToast(
+      context,
+      context.l10n!.sportMusicStartFailed,
+      icon: FluentIcons.warning_24_regular,
+    );
+    return;
+  }
   if (songs.isEmpty) {
     showToast(
       context,
@@ -717,8 +762,16 @@ Future<void> _startSportMode(BuildContext context) async {
     if (!context.mounted || picked == null) return;
     await saveSportPlaylist(picked);
     if (!context.mounted) return;
-    final retrySongs = await loadSportPlaylistSongs(picked);
+    final retrySongs = await _loadSportSongsWithTimeout(picked);
     if (!context.mounted) return;
+    if (retrySongs == null) {
+      showToast(
+        context,
+        context.l10n!.sportMusicStartFailed,
+        icon: FluentIcons.warning_24_regular,
+      );
+      return;
+    }
     if (retrySongs.isEmpty) {
       showToast(
         context,
@@ -755,20 +808,58 @@ Future<void> _playSportSongs(
   // Die Wiedergabe läuft im Hintergrund weiter, auch wenn die
   // App fehlt. Startet die Musik nicht, wird die App nicht
   // geöffnet und der Fehler gezeigt (C10).
-  await audioHandler.playPlaylistSong(
-    playlist: {
-      'title': sportPlaylistTitle(playlistId) ?? context.l10n!.sportMode,
-      'list': validSongs,
-    },
-    songIndex: 0,
+  //
+  // Der Start laeuft mit Deadline und wird verifiziert statt nur
+  // `hasActivePlayback` zu glauben (siehe isSportPlaybackStarted):
+  // ein schon laufender/ladender alter Song ist kein Sport-Start,
+  // und ein haengender Manifest-Fetch darf den Guard nicht fuer
+  // immer blockieren.
+  final previousQueueSongIds = {
+    for (final song in audioHandler.queueSongs) identityHashCode(song),
+  };
+  final sportYtids = {
+    for (final song in validSongs) song['ytid'].toString().trim(),
+  };
+  bool musicStarted() {
+    final current = audioHandler.currentSong;
+    return isSportPlaybackStarted(
+      previousQueueSongIds: previousQueueSongIds,
+      currentQueueSongId: current == null ? null : identityHashCode(current),
+      currentYtid: current?['ytid']?.toString().trim(),
+      sportYtids: sportYtids,
+      hasActivePlayback: audioHandler.hasActivePlayback,
+    );
+  }
+
+  var playCompleted = false;
+  unawaited(
+    audioHandler
+        .playPlaylistSong(
+          playlist: {
+            'title':
+                sportPlaylistTitle(playlistId) ?? context.l10n!.sportMode,
+            'list': validSongs,
+          },
+          songIndex: 0,
+        )
+        .catchError((Object _) {})
+        .whenComplete(() => playCompleted = true),
   );
-  var musicStarted = audioHandler.hasActivePlayback;
-  for (var attempt = 0; !musicStarted && attempt < 12; attempt++) {
+  final deadline = DateTime.now().add(const Duration(seconds: 20));
+  var started = musicStarted();
+  var pollsAfterCompletion = 0;
+  while (!started && DateTime.now().isBefore(deadline)) {
     await Future<void>.delayed(const Duration(milliseconds: 200));
-    musicStarted = audioHandler.hasActivePlayback;
+    if (!context.mounted) return;
+    started = musicStarted();
+    // Start-Future durch, aber nach kurzer Nachlaufzeit immer noch
+    // kein verifizierter Sport-Song aktiv (z. B. nur der alte Song
+    // laeuft/lädt weiter): nicht die volle Deadline abwarten.
+    if (playCompleted && ++pollsAfterCompletion >= 10) break;
   }
   if (!context.mounted) return;
-  if (!musicStarted) {
+  final musicStartedVerified = started;
+  if (!musicStartedVerified) {
     showToast(
       context,
       context.l10n!.sportMusicStartFailed,
